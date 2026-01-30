@@ -221,6 +221,20 @@ func (c *Client) directoryURL() string {
 	return LetsEncryptURL
 }
 
+func (c *Client) validProfile(name string) bool {
+	// profile names are optional, so empty string ("") is valid
+	if name == "" {
+		return true
+	}
+	if len(c.dir.Profiles) == 0 {
+		// no profiles are supported so only valid name is empty string ("")
+		// which is caught above
+		return false
+	}
+	_, has := c.dir.Profiles[name]
+	return has
+}
+
 // CreateCert was part of the old version of ACME. It is incompatible with RFC 8555.
 //
 // Deprecated: this was for the pre-RFC 8555 version of ACME. Callers should use CreateCertFromOrder.
