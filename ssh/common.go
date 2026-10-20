@@ -280,9 +280,9 @@ func hashFunc(format string) (crypto.Hash, error) {
 	case KeyAlgoED25519:
 		// KeyAlgoED25519 doesn't pre-hash.
 		return 0, nil
-	case KeyAlgoMLDSA44, KeyAlgoMLDSA65, KeyAlgoMLDSA87:
-		// ML-DSA doesn't pre-hash. This case is not build tagged, availability
-		// is decided by mldsaKeyAlgos.
+	case KeyAlgoMLDSA44, KeyAlgoMLDSA65, KeyAlgoMLDSA87, KeyAlgoMLDSA44Ed25519:
+		// These algorithms sign the message directly. This case is not build
+		// tagged, availability is decided by mldsaKeyAlgos.
 		return 0, nil
 	case KeyAlgoRSA:
 		if fips140.Enabled() {
@@ -361,7 +361,9 @@ func keyFormatForAlgorithm(sigAlgo string) string {
 		KeyAlgoMLDSA87,
 		CertAlgoMLDSA44v01Go,
 		CertAlgoMLDSA65v01Go,
-		CertAlgoMLDSA87v01Go:
+		CertAlgoMLDSA87v01Go,
+		KeyAlgoMLDSA44Ed25519,
+		CertAlgoMLDSA44Ed25519:
 		return sigAlgo
 	default:
 		return ""
