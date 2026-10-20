@@ -5,7 +5,6 @@
 package ssh
 
 import (
-	"maps"
 	"reflect"
 	"slices"
 	"testing"
@@ -181,7 +180,11 @@ func TestKeyFormatAlgorithms(t *testing.T) {
 	supportedAlgos := SupportedAlgorithms()
 	insecureAlgos := InsecureAlgorithms()
 	algoritms := append(supportedAlgos.PublicKeyAuths, insecureAlgos.PublicKeyAuths...)
-	algoritms = append(algoritms, slices.Collect(maps.Keys(certKeyAlgoNames))...)
+	for certAlgo, keyAlgo := range certKeyAlgoNames {
+		if slices.Contains(algoritms, keyAlgo) {
+			algoritms = append(algoritms, certAlgo)
+		}
+	}
 
 	for _, algo := range algoritms {
 		keyFormat := keyFormatForAlgorithm(algo)

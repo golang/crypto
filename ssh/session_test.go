@@ -902,6 +902,26 @@ func TestHostKeyAlgorithms(t *testing.T) {
 	if err == nil {
 		t.Fatal("succeeded connecting with unknown hostkey algorithm")
 	}
+
+	// Algorithms the client can verify are offered even if it can't sign
+	// with them.
+	c3, c4, err := netPipe()
+	if err != nil {
+		t.Fatalf("netPipe: %v", err)
+	}
+	defer c3.Close()
+	defer c4.Close()
+
+	wg.Add(1)
+	go func() {
+		NewServerConn(c3, serverConf)
+		wg.Done()
+	}()
+	clientConf.HostKeyAlgorithms = []string{KeyAlgoSKED25519, CertAlgoSKECDSA256v01}
+	_, _, _, err = NewClientConn(c4, "", clientConf)
+	if err == nil || !strings.Contains(err.Error(), "no common algorithm for host key") {
+		t.Fatalf("NewClientConn with security key algorithms: got %v, want a negotiation error", err)
+	}
 }
 
 func TestServerClientAuthCallback(t *testing.T) {

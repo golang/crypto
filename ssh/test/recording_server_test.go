@@ -214,7 +214,7 @@ func (test *serverTest) run(t *testing.T, write bool) {
 func removeMLDSA(algos []string) []string {
 	return slices.DeleteFunc(algos, func(algo string) bool {
 		switch algo {
-		case ssh.KeyAlgoMLDSA44, ssh.KeyAlgoMLDSA65, ssh.KeyAlgoMLDSA87:
+		case ssh.KeyAlgoMLDSA44, ssh.KeyAlgoMLDSA65, ssh.KeyAlgoMLDSA87, ssh.KeyAlgoMLDSA44Ed25519:
 			return true
 		}
 		return false
@@ -233,8 +233,8 @@ func recordingsServerConfig() *ssh.ServerConfig {
 	if config.KeyExchanges[0] == ssh.KeyExchangeMLKEM768X25519 {
 		config.KeyExchanges = config.KeyExchanges[1:]
 	}
-	// OpenSSH doesn't implement the ML-DSA algorithms, so don't advertise them
-	// in the ext-info message, which is part of the recorded flows.
+	// Don't advertise the ML-DSA algorithms in the ext-info message, which is
+	// part of the recorded flows.
 	config.PublicKeyAuthAlgorithms = removeMLDSA(append(
 		ssh.SupportedAlgorithms().PublicKeyAuths,
 		ssh.InsecureAlgorithms().PublicKeyAuths...))

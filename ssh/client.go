@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -77,6 +78,16 @@ func NewClientConn(c net.Conn, addr string, config *ClientConfig) (Conn, <-chan 
 	if fullConf.HostKeyCallback == nil {
 		c.Close()
 		return nil, nil, nil, errors.New("ssh: must specify HostKeyCallback")
+	}
+	if len(fullConf.HostKeyAlgorithms) > 0 {
+		algos := slices.DeleteFunc(slices.Clone(fullConf.HostKeyAlgorithms), func(algo string) bool {
+			return keyFormatForAlgorithm(algo) == ""
+		})
+		if len(algos) == 0 {
+			c.Close()
+			return nil, nil, nil, errors.New("ssh: no supported host key algorithms")
+		}
+		fullConf.HostKeyAlgorithms = algos
 	}
 
 	conn := &connection{
@@ -316,8 +327,9 @@ type ClientConfig struct {
 	// HostKeyAlgorithms lists the public key algorithms that the client will
 	// accept from the server for host key authentication, in order of
 	// preference. If empty, a reasonable default is used. Any
-	// string returned from a PublicKey.Type method may be used, or
-	// any of the CertAlgo and KeyAlgo constants.
+	// string returned from a [PublicKey.Type] method may be used, or
+	// any of the CertAlgo and KeyAlgo constants. Unsupported algorithms are
+	// ignored, but at least one must be supported.
 	HostKeyAlgorithms []string
 
 	// Timeout is the maximum amount of time for the TCP connection to establish.
