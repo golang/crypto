@@ -102,8 +102,9 @@ type ConstraintExtension struct {
 
 // AddedKey describes an SSH key to be added to an Agent.
 type AddedKey struct {
-	// PrivateKey must be a *rsa.PrivateKey, ed25519.PrivateKey or
-	// *ecdsa.PrivateKey, which will be inserted into the agent.
+	// PrivateKey must be a *rsa.PrivateKey, ed25519.PrivateKey,
+	// *ecdsa.PrivateKey or *ssh.CompositePrivateKey, which will be inserted
+	// into the agent.
 	PrivateKey interface{}
 	// Certificate, if not nil, is communicated to the agent and will be
 	// stored with the key.
@@ -621,6 +622,11 @@ func (c *client) insertKey(s interface{}, comment string, constraints []byte) er
 			Comments:    comment,
 			Constraints: constraints,
 		})
+	case *ssh.CompositePrivateKey:
+		var err error
+		if req, err = marshalCompositeKey(k, comment, constraints); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("agent: unsupported key type %T", s)
 	}
@@ -748,6 +754,11 @@ func (c *client) insertCert(s interface{}, cert *ssh.Certificate, comment string
 			Comments:    comment,
 			Constraints: constraints,
 		})
+	case *ssh.CompositePrivateKey:
+		var err error
+		if req, err = marshalCompositeCert(k, cert, comment, constraints); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("agent: unsupported key type %T", s)
 	}
