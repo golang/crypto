@@ -27,7 +27,7 @@ func TestMLDSAKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	testMLDSAKeys(t, key, certKey, ssh.KeyAlgoMLDSA65, ssh.CertAlgoMLDSA65v01Go, ssh.KeyAlgoMLDSA44)
+	testMLDSAKeys(t, key, certKey, ssh.KeyAlgoMLDSA65, ssh.CertAlgoMLDSA65v01Go, ssh.KeyAlgoMLDSA44, false)
 }
 
 func TestCompositeKeys(t *testing.T) {
@@ -39,10 +39,10 @@ func TestCompositeKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	testMLDSAKeys(t, key, certKey, ssh.KeyAlgoMLDSA44Ed25519, ssh.CertAlgoMLDSA44Ed25519, ssh.KeyAlgoMLDSA44)
+	testMLDSAKeys(t, key, certKey, ssh.KeyAlgoMLDSA44Ed25519, ssh.CertAlgoMLDSA44Ed25519, ssh.KeyAlgoMLDSA44, true)
 }
 
-func testMLDSAKeys(t *testing.T, key, certKey crypto.Signer, algo, certAlgo, otherAlgo string) {
+func testMLDSAKeys(t *testing.T, key, certKey crypto.Signer, algo, certAlgo, otherAlgo string, addable bool) {
 	certSigner, err := ssh.NewSignerFromKey(certKey)
 	if err != nil {
 		t.Fatal(err)
@@ -58,23 +58,25 @@ func testMLDSAKeys(t *testing.T, key, certKey crypto.Signer, algo, certAlgo, oth
 	}
 
 	keyring := NewKeyring()
-	for _, k := range []AddedKey{
-		{PrivateKey: key, Comment: "key"},
-		{PrivateKey: certKey, Certificate: cert, Comment: "cert"},
-	} {
-		if err := keyring.Add(k); err != nil {
-			t.Fatalf("Keyring.Add: %v", err)
-		}
-	}
 	agent, cleanup := startAgent(t, keyring)
 	defer cleanup()
 
 	for _, k := range []AddedKey{
-		{PrivateKey: key},
-		{PrivateKey: certKey, Certificate: cert},
+		{PrivateKey: key, Comment: "key"},
+		{PrivateKey: certKey, Certificate: cert, Comment: "cert", LifetimeSecs: 3600},
 	} {
-		if err := agent.Add(k); err == nil || !strings.Contains(err.Error(), "unsupported key type") {
+		err := agent.Add(k)
+		if addable {
+			if err != nil {
+				t.Fatalf("Add over the protocol: %v", err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "unsupported key type") {
 			t.Errorf("Add over the protocol: %v, want an unsupported key type error", err)
+		}
+		if err := keyring.Add(k); err != nil {
+			t.Fatalf("Keyring.Add: %v", err)
 		}
 	}
 
@@ -82,7 +84,8 @@ func testMLDSAKeys(t *testing.T, key, certKey crypto.Signer, algo, certAlgo, oth
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if len(keys) != 2 || keys[0].Type() != algo || keys[1].Type() != certAlgo {
+	if len(keys) != 2 || keys[0].Type() != algo || keys[1].Type() != certAlgo ||
+		keys[0].Comment != "key" || keys[1].Comment != "cert" {
 		t.Fatalf("List returned %v", keys)
 	}
 	data := []byte("sign me")
