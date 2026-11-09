@@ -107,8 +107,8 @@ func TestKeyChange(t *testing.T) {
 		}
 	}
 
-	if changes := hostDB.checkCount; changes < 4 {
-		t.Errorf("got %d key changes, want 4", changes)
+	if checks := hostDB.checkCount; checks != 1 {
+		t.Errorf("got %d host key checks, want 1", checks)
 	}
 }
 

@@ -230,6 +230,14 @@ func Dial(network, addr string, config *ClientConfig) (*Client, error) {
 // an error to reject it. It receives the hostname as passed to Dial
 // or NewClientConn. The remote address is the RemoteAddr of the
 // net.Conn underlying the SSH connection.
+//
+// New keys can be negotiated at any time during the lifetime of a
+// connection. See RFC 4253, Section 9. A HostKeyCallback is called for the
+// initial key exchange and for every subsequent one in which the server
+// presents a host key different from the last one accepted for the same
+// connection. If the callback returns an error, the connection is closed.
+// Calls for the same connection are sequential, while calls for different
+// connections sharing a [ClientConfig] may run concurrently.
 type HostKeyCallback func(hostname string, remote net.Addr, key PublicKey) error
 
 // BannerCallback is the function type used for treat the banner sent by
@@ -307,11 +315,12 @@ type ClientConfig struct {
 	// callback returns nil.
 	Auth []AuthMethod
 
-	// HostKeyCallback is called during the cryptographic
-	// handshake to validate the server's host key. The client
-	// configuration must supply this callback for the connection
-	// to succeed. The functions InsecureIgnoreHostKey or
-	// FixedHostKey can be used for simplistic host key checks.
+	// HostKeyCallback is called during the cryptographic handshake,
+	// and during subsequent key exchanges in which the server
+	// presents a different host key, to validate the server's host
+	// key. The client configuration must supply this callback for
+	// the connection to succeed. The functions InsecureIgnoreHostKey
+	// or FixedHostKey can be used for simplistic host key checks.
 	HostKeyCallback HostKeyCallback
 
 	// BannerCallback is called during the SSH dance to display a custom
