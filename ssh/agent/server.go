@@ -277,6 +277,9 @@ func parseRSAKey(req []byte) (*AddedKey, error) {
 		D:      k.D,
 		Primes: []*big.Int{k.P, k.Q},
 	}
+	if err := priv.Validate(); err != nil {
+		return nil, fmt.Errorf("agent: invalid RSA key: %v", err)
+	}
 	priv.Precompute()
 
 	addedKey := &AddedKey{PrivateKey: priv, Comment: k.Comments}
@@ -322,6 +325,15 @@ func unmarshalECDSA(curveName string, keyBytes []byte, privScalar *big.Int) (pri
 	priv.X, priv.Y = elliptic.Unmarshal(priv.Curve, keyBytes)
 	if priv.X == nil || priv.Y == nil {
 		return nil, errors.New("agent: point not on curve")
+	}
+
+	// Mirror the checks in parseOpenSSHPrivateKey: the scalar must be in
+	// [1, N-1] and must match the public point.
+	if privScalar.Sign() <= 0 || privScalar.Cmp(priv.Curve.Params().N) >= 0 {
+		return nil, errors.New("agent: scalar is out of range")
+	}
+	if x, y := priv.Curve.ScalarBaseMult(privScalar.Bytes()); x.Cmp(priv.X) != 0 || y.Cmp(priv.Y) != 0 {
+		return nil, errors.New("agent: public key does not match private key")
 	}
 
 	return priv, nil
@@ -407,6 +419,9 @@ func parseRSACert(req []byte) (*AddedKey, error) {
 		},
 		D:      k.D,
 		Primes: []*big.Int{k.Q, k.P},
+	}
+	if err := priv.Validate(); err != nil {
+		return nil, fmt.Errorf("agent: invalid RSA key: %v", err)
 	}
 	priv.Precompute()
 
