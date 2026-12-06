@@ -227,12 +227,9 @@ func recordingsServerConfig() *ssh.ServerConfig {
 			return nil, nil
 		},
 	}
+	// The recorded flows depend on the key exchange order.
+	config.KeyExchanges = recordingsKeyExchanges
 	config.SetDefaults()
-	// Remove ML-KEM since it only works with Go 1.24.
-	config.SetDefaults()
-	if config.KeyExchanges[0] == ssh.KeyExchangeMLKEM768X25519 {
-		config.KeyExchanges = config.KeyExchanges[1:]
-	}
 	// Don't advertise the ML-DSA algorithms in the ext-info message, which is
 	// part of the recorded flows.
 	config.PublicKeyAuthAlgorithms = removeMLDSA(append(

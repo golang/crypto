@@ -234,11 +234,9 @@ func (test *clientTest) run(t *testing.T, write bool) {
 
 func recordingsClientConfig() *ssh.ClientConfig {
 	config := clientConfig()
+	// The recorded flows depend on the key exchange order.
+	config.KeyExchanges = recordingsKeyExchanges
 	config.SetDefaults()
-	// Remove ML-KEM since it only works with Go 1.24.
-	if config.KeyExchanges[0] == ssh.KeyExchangeMLKEM768X25519 {
-		config.KeyExchanges = config.KeyExchanges[1:]
-	}
 	config.Auth = []ssh.AuthMethod{
 		ssh.PublicKeys(testSigners["rsa"]),
 	}

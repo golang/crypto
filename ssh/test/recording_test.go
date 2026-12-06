@@ -152,6 +152,15 @@ var (
 	update = flag.Bool("update", false, "update golden files on failure")
 )
 
+var recordingsKeyExchanges = []string{
+	ssh.KeyExchangeCurve25519,
+	ssh.KeyExchangeECDHP256,
+	ssh.KeyExchangeECDHP384,
+	ssh.KeyExchangeECDHP521,
+	ssh.KeyExchangeDH14SHA256,
+	ssh.InsecureKeyExchangeDH14SHA1,
+}
+
 func runTestAndUpdateIfNeeded(t *testing.T, name string, run func(t *testing.T, update bool)) {
 	success := t.Run(name, func(t *testing.T) {
 		if !*update {
