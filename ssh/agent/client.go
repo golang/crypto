@@ -852,6 +852,7 @@ var certKeyAlgoNames = map[string]string{
 	ssh.CertAlgoMLDSA65v01Go:   ssh.KeyAlgoMLDSA65,
 	ssh.CertAlgoMLDSA87v01Go:   ssh.KeyAlgoMLDSA87,
 	ssh.CertAlgoMLDSA44Ed25519: ssh.KeyAlgoMLDSA44Ed25519,
+	ssh.CertAlgoMLDSA87P384:    ssh.KeyAlgoMLDSA87P384,
 }
 
 // underlyingAlgo returns the signature algorithm associated with algo (which is

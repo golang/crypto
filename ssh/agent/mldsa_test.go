@@ -31,15 +31,22 @@ func TestMLDSAKeys(t *testing.T) {
 }
 
 func TestCompositeKeys(t *testing.T) {
-	key, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
-	if err != nil {
-		t.Fatal(err)
+	for _, tt := range []struct{ algo, certAlgo string }{
+		{ssh.KeyAlgoMLDSA44Ed25519, ssh.CertAlgoMLDSA44Ed25519},
+		{ssh.KeyAlgoMLDSA87P384, ssh.CertAlgoMLDSA87P384},
+	} {
+		t.Run(tt.algo, func(t *testing.T) {
+			key, err := ssh.GenerateCompositeKey(tt.algo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			certKey, err := ssh.GenerateCompositeKey(tt.algo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testMLDSAKeys(t, key, certKey, tt.algo, tt.certAlgo, ssh.KeyAlgoMLDSA44, true)
+		})
 	}
-	certKey, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testMLDSAKeys(t, key, certKey, ssh.KeyAlgoMLDSA44Ed25519, ssh.CertAlgoMLDSA44Ed25519, ssh.KeyAlgoMLDSA44, true)
 }
 
 func testMLDSAKeys(t *testing.T, key, certKey crypto.Signer, algo, certAlgo, otherAlgo string, addable bool) {

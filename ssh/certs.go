@@ -46,6 +46,10 @@ const (
 	// [KeyAlgoMLDSA44Ed25519] keys of [SSH-COMPOSITE-SIGS].
 	CertAlgoMLDSA44Ed25519 = "ssh-mldsa44-ed25519-cert"
 
+	// CertAlgoMLDSA87P384 is the certificate algorithm for
+	// [KeyAlgoMLDSA87P384] keys of [SSH-COMPOSITE-SIGS].
+	CertAlgoMLDSA87P384 = "ssh-mldsa87-p384-cert"
+
 	// CertAlgoRSASHA256v01 and CertAlgoRSASHA512v01 can't appear as a
 	// Certificate.Type (or PublicKey.Type), but only in
 	// ClientConfig.HostKeyAlgorithms.
@@ -540,6 +544,7 @@ var certKeyAlgoNames = map[string]string{
 	CertAlgoMLDSA65v01Go:   KeyAlgoMLDSA65,
 	CertAlgoMLDSA87v01Go:   KeyAlgoMLDSA87,
 	CertAlgoMLDSA44Ed25519: KeyAlgoMLDSA44Ed25519,
+	CertAlgoMLDSA87P384:    KeyAlgoMLDSA87P384,
 }
 
 // underlyingAlgo returns the signature algorithm associated with algo (which is
