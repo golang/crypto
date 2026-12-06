@@ -1296,6 +1296,9 @@ func unencryptedOpenSSHKey(cipherName, kdfName, kdfOpts string, privKeyBlock []b
 	if kdfOpts != "" {
 		return nil, errors.New("ssh: invalid openssh private key")
 	}
+	if len(privKeyBlock)%8 != 0 {
+		return nil, errors.New("ssh: invalid private key length, not a multiple of the block size")
+	}
 	return privKeyBlock, nil
 }
 
@@ -1327,6 +1330,13 @@ func passphraseProtectedOpenSSHKey(passphrase []byte) openSSHDecryptFunc {
 			return nil, fmt.Errorf("ssh: bcrypt KDF rounds %d exceed maximum %d", opts.Rounds, maxRounds)
 		}
 
+		if cipherName != "aes256-ctr" && cipherName != "aes256-cbc" {
+			return nil, fmt.Errorf("ssh: unknown cipher %q, only supports %q or %q", cipherName, "aes256-ctr", "aes256-cbc")
+		}
+		if len(privKeyBlock)%aes.BlockSize != 0 {
+			return nil, errors.New("ssh: invalid encrypted private key length, not a multiple of the block size")
+		}
+
 		k, err := bcrypt_pbkdf.Key(passphrase, []byte(opts.Salt), int(opts.Rounds), 32+16)
 		if err != nil {
 			return nil, err
@@ -1342,13 +1352,8 @@ func passphraseProtectedOpenSSHKey(passphrase []byte) openSSHDecryptFunc {
 			ctr := cipher.NewCTR(c, iv)
 			ctr.XORKeyStream(privKeyBlock, privKeyBlock)
 		case "aes256-cbc":
-			if len(privKeyBlock)%c.BlockSize() != 0 {
-				return nil, fmt.Errorf("ssh: invalid encrypted private key length, not a multiple of the block size")
-			}
 			cbc := cipher.NewCBCDecrypter(c, iv)
 			cbc.CryptBlocks(privKeyBlock, privKeyBlock)
-		default:
-			return nil, fmt.Errorf("ssh: unknown cipher %q, only supports %q or %q", cipherName, "aes256-ctr", "aes256-cbc")
 		}
 
 		return privKeyBlock, nil
@@ -1476,6 +1481,9 @@ func parseOpenSSHPrivateKey(key []byte, decrypt openSSHDecryptFunc) (crypto.Priv
 		}
 		return nil, err
 	}
+	if len(w.Rest) != 0 {
+		return nil, errors.New("ssh: trailing data after openssh private key")
+	}
 
 	var pk1 openSSHPrivateKey
 	if err := Unmarshal(privKeyBlock, &pk1); err != nil || pk1.Check1 != pk1.Check2 {
@@ -1485,10 +1493,29 @@ func parseOpenSSHPrivateKey(key []byte, decrypt openSSHDecryptFunc) (crypto.Priv
 		return nil, errors.New("ssh: malformed OpenSSH key")
 	}
 
-	switch pk1.Keytype {
+	pk, err := parseOpenSSHPrivateKeyFields(pk1.Keytype, pk1.Rest)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := ParsePublicKey(w.PubKey)
+	if err != nil {
+		return nil, fmt.Errorf("ssh: failed to parse embedded public key: %w", err)
+	}
+	signer, err := NewSignerFromKey(pk)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(signer.PublicKey().Marshal(), pub.Marshal()) {
+		return nil, errors.New("ssh: embedded public key does not match private key")
+	}
+	return pk, nil
+}
+
+func parseOpenSSHPrivateKeyFields(keyType string, rest []byte) (crypto.PrivateKey, error) {
+	switch keyType {
 	case KeyAlgoRSA:
 		var key openSSHRSAPrivateKey
-		if err := Unmarshal(pk1.Rest, &key); err != nil {
+		if err := Unmarshal(rest, &key); err != nil {
 			return nil, err
 		}
 
@@ -1505,6 +1532,9 @@ func parseOpenSSHPrivateKey(key []byte, decrypt openSSHDecryptFunc) (crypto.Priv
 		}
 		if key.P.BitLen() > 8192 || key.Q.BitLen() > 8192 {
 			return nil, errors.New("ssh: rsa prime too large")
+		}
+		if key.Iqmp.Sign() < 0 || key.Iqmp.Cmp(key.P) >= 0 {
+			return nil, errors.New("ssh: rsa CRT coefficient out of range")
 		}
 		if key.E.BitLen() > 24 {
 			return nil, errors.New("ssh: exponent too large")
@@ -1532,12 +1562,15 @@ func parseOpenSSHPrivateKey(key []byte, decrypt openSSHDecryptFunc) (crypto.Priv
 		return pk, nil
 	case KeyAlgoED25519:
 		var key openSSHEd25519PrivateKey
-		if err := Unmarshal(pk1.Rest, &key); err != nil {
+		if err := Unmarshal(rest, &key); err != nil {
 			return nil, err
 		}
 
 		if len(key.Priv) != ed25519.PrivateKeySize {
 			return nil, errors.New("ssh: private key unexpected length")
+		}
+		if !bytes.Equal(key.Pub, key.Priv[ed25519.SeedSize:]) {
+			return nil, errors.New("ssh: public key does not match private key")
 		}
 
 		if err := checkOpenSSHKeyPadding(key.Pad); err != nil {
@@ -1549,7 +1582,7 @@ func parseOpenSSHPrivateKey(key []byte, decrypt openSSHDecryptFunc) (crypto.Priv
 		return &pk, nil
 	case KeyAlgoECDSA256, KeyAlgoECDSA384, KeyAlgoECDSA521:
 		var key openSSHECDSAPrivateKey
-		if err := Unmarshal(pk1.Rest, &key); err != nil {
+		if err := Unmarshal(rest, &key); err != nil {
 			return nil, err
 		}
 
@@ -1568,13 +1601,18 @@ func parseOpenSSHPrivateKey(key []byte, decrypt openSSHDecryptFunc) (crypto.Priv
 		default:
 			return nil, errors.New("ssh: unhandled elliptic curve: " + key.Curve)
 		}
+		if keyType != "ecdsa-sha2-"+key.Curve {
+			return nil, fmt.Errorf("ssh: elliptic curve %q does not match key type %q", key.Curve, keyType)
+		}
 
 		X, Y := elliptic.Unmarshal(curve, key.Pub)
 		if X == nil || Y == nil {
 			return nil, errors.New("ssh: failed to unmarshal public key")
 		}
 
-		if key.D.Cmp(curve.Params().N) >= 0 {
+		n := curve.Params().N
+		if key.D.Sign() < 0 || key.D.BitLen() <= n.BitLen()/2 ||
+			key.D.Cmp(new(big.Int).Sub(n, bigOne)) >= 0 {
 			return nil, errors.New("ssh: scalar is out of range")
 		}
 
@@ -1592,7 +1630,7 @@ func parseOpenSSHPrivateKey(key []byte, decrypt openSSHDecryptFunc) (crypto.Priv
 			D: key.D,
 		}, nil
 	case KeyAlgoMLDSA44Ed25519:
-		return parseOpenSSHCompositePrivateKey(pk1.Keytype, pk1.Rest)
+		return parseOpenSSHCompositePrivateKey(keyType, rest)
 	default:
 		return nil, errors.New("ssh: unhandled key type")
 	}
