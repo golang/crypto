@@ -15,7 +15,9 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type testChecker struct {
@@ -89,6 +91,10 @@ func addNoiseTransport(t keyingTransport) keyingTransport {
 // other. If the noise argument is true, both transports will try to
 // confuse the other side by sending ignore and debug messages.
 func handshakePair(clientConf *ClientConfig, addr string, noise bool) (client *handshakeTransport, server *handshakeTransport, err error) {
+	return handshakePairWithHostKeys(clientConf, addr, noise, testSigners["ecdsa"], testSigners["rsa"])
+}
+
+func handshakePairWithHostKeys(clientConf *ClientConfig, addr string, noise bool, hostKeys ...Signer) (client *handshakeTransport, server *handshakeTransport, err error) {
 	a, b, err := netPipe()
 	if err != nil {
 		return nil, nil, err
@@ -108,8 +114,9 @@ func handshakePair(clientConf *ClientConfig, addr string, noise bool) (client *h
 	client = newClientTransport(trC, v, v, clientConf, addr, a.RemoteAddr())
 
 	serverConf := &ServerConfig{}
-	serverConf.AddHostKey(testSigners["ecdsa"])
-	serverConf.AddHostKey(testSigners["rsa"])
+	for _, k := range hostKeys {
+		serverConf.AddHostKey(k)
+	}
 	serverConf.SetDefaults()
 	server = newServerTransport(trS, v, v, serverConf)
 
@@ -128,13 +135,11 @@ func TestHandshakeBasic(t *testing.T) {
 		t.Skip("see golang.org/issue/7237")
 	}
 
-	checker := &syncChecker{
-		waitCall: make(chan int, 10),
-		called:   make(chan int, 10),
-	}
+	checker := newSyncSigner(testSigners["ecdsa"])
+	checker.waitCall = make(chan int, 10)
 
 	checker.waitCall <- 1
-	trC, trS, err := handshakePair(&ClientConfig{HostKeyCallback: checker.Check}, "addr", false)
+	trC, trS, err := handshakePairWithHostKeys(&ClientConfig{HostKeyCallback: InsecureIgnoreHostKey()}, "addr", false, checker)
 	if err != nil {
 		t.Fatalf("handshakePair: %v", err)
 	}
@@ -212,7 +217,7 @@ func TestHandshakeBasic(t *testing.T) {
 		// If all went well, we registered exactly 2 key changes: one
 		// that establishes the session, and one that we requested
 		// additionally.
-		t.Fatalf("got another host key checks after 2 handshakes")
+		t.Fatalf("got another host key signatures after 2 handshakes")
 	}
 }
 
@@ -258,13 +263,10 @@ func TestForceFirstKex(t *testing.T) {
 }
 
 func TestHandshakeAutoRekeyWrite(t *testing.T) {
-	checker := &syncChecker{
-		called:   make(chan int, 10),
-		waitCall: nil,
-	}
-	clientConf := &ClientConfig{HostKeyCallback: checker.Check}
+	checker := newSyncSigner(testSigners["ecdsa"])
+	clientConf := &ClientConfig{HostKeyCallback: InsecureIgnoreHostKey()}
 	clientConf.RekeyThreshold = 500
-	trC, trS, err := handshakePair(clientConf, "addr", false)
+	trC, trS, err := handshakePairWithHostKeys(clientConf, "addr", false, checker)
 	if err != nil {
 		t.Fatalf("handshakePair: %v", err)
 	}
@@ -322,6 +324,38 @@ func (c *syncChecker) Check(dialAddr string, addr net.Addr, key PublicKey) error
 	return nil
 }
 
+// syncSigner sends on the called channel for each signature and, if
+// waitCall is not nil, waits to receive from it before signing.
+type syncSigner struct {
+	AlgorithmSigner
+	called   chan int
+	waitCall chan int
+}
+
+func newSyncSigner(s Signer) *syncSigner {
+	return &syncSigner{
+		AlgorithmSigner: s.(AlgorithmSigner),
+		called:          make(chan int, 10),
+	}
+}
+
+func (s *syncSigner) wait() {
+	s.called <- 1
+	if s.waitCall != nil {
+		<-s.waitCall
+	}
+}
+
+func (s *syncSigner) Sign(rand io.Reader, data []byte) (*Signature, error) {
+	s.wait()
+	return s.AlgorithmSigner.Sign(rand, data)
+}
+
+func (s *syncSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*Signature, error) {
+	s.wait()
+	return s.AlgorithmSigner.SignWithAlgorithm(rand, data, algorithm)
+}
+
 func TestHandshakeAutoRekeyRead(t *testing.T) {
 	sync := &syncChecker{
 		called:   make(chan int, 2),
@@ -358,6 +392,112 @@ func TestHandshakeAutoRekeyRead(t *testing.T) {
 	}
 
 	<-sync.called
+}
+
+type renewableHostCertSigner struct {
+	AlgorithmSigner
+	cert atomic.Pointer[Certificate]
+}
+
+func (s *renewableHostCertSigner) PublicKey() PublicKey {
+	return s.cert.Load()
+}
+
+func newTestHostCert(t *testing.T, serial, validBefore uint64) *Certificate {
+	t.Helper()
+	cert := &Certificate{
+		Key:             testPublicKeys["ecdsa"],
+		Serial:          serial,
+		CertType:        HostCert,
+		ValidPrincipals: []string{"host.example.com"},
+		ValidBefore:     validBefore,
+	}
+	if err := cert.SignCert(rand.Reader, testSigners["ed25519"]); err != nil {
+		t.Fatalf("SignCert: %v", err)
+	}
+	return cert
+}
+
+func rekeyHostCertPair(t *testing.T, hostCert *Certificate) (trC, trS *handshakeTransport, signer *syncSigner, hostCertSigner *renewableHostCertSigner, now, calls *atomic.Int64) {
+	t.Helper()
+	now = new(atomic.Int64)
+	now.Store(1000)
+	calls = new(atomic.Int64)
+	checker := &CertChecker{
+		IsHostAuthority: func(auth PublicKey, address string) bool {
+			return bytes.Equal(auth.Marshal(), testPublicKeys["ed25519"].Marshal())
+		},
+		Clock: func() time.Time {
+			return time.Unix(now.Load(), 0)
+		},
+	}
+	clientConf := &ClientConfig{
+		HostKeyCallback: func(hostname string, remote net.Addr, key PublicKey) error {
+			calls.Add(1)
+			return checker.CheckHostKey(hostname, remote, key)
+		},
+	}
+	hostCertSigner = &renewableHostCertSigner{AlgorithmSigner: testSigners["ecdsa"].(AlgorithmSigner)}
+	hostCertSigner.cert.Store(hostCert)
+	signer = newSyncSigner(hostCertSigner)
+	trC, trS, err := handshakePairWithHostKeys(clientConf, "host.example.com:22", false, signer)
+	if err != nil {
+		t.Fatalf("handshakePair: %v", err)
+	}
+	t.Cleanup(func() {
+		trC.Close()
+		trS.Close()
+	})
+	<-signer.called
+
+	// Throw away the msgExtInfo packet sent during the handshake by the server
+	if _, err := trC.readPacket(); err != nil {
+		t.Fatalf("readPacket: %v", err)
+	}
+	return trC, trS, signer, hostCertSigner, now, calls
+}
+
+func rekey(trC, trS *handshakeTransport, signer *syncSigner) error {
+	trC.requestKeyExchange()
+	<-signer.called
+	if err := trS.writePacket([]byte{msgRequestSuccess}); err != nil {
+		return err
+	}
+	_, err := trC.readPacket()
+	return err
+}
+
+func TestHandshakeRekeyAcceptedHostKey(t *testing.T) {
+	trC, trS, signer, _, now, calls := rekeyHostCertPair(t, newTestHostCert(t, 1, 2000))
+
+	// Expire the host certificate.
+	now.Store(3000)
+	if err := rekey(trC, trS, signer); err != nil {
+		t.Fatalf("rekey with the accepted host key: %v", err)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("host key callback called %d times, want 1", n)
+	}
+}
+
+func TestHandshakeRekeyChangedHostKey(t *testing.T) {
+	trC, trS, signer, hostCertSigner, _, calls := rekeyHostCertPair(t, newTestHostCert(t, 1, 2000))
+
+	hostCertSigner.cert.Store(newTestHostCert(t, 2, 2000))
+	if err := rekey(trC, trS, signer); err != nil {
+		t.Fatalf("rekey with a renewed host certificate: %v", err)
+	}
+	if n := calls.Load(); n != 2 {
+		t.Errorf("host key callback called %d times, want 2", n)
+	}
+
+	hostCertSigner.cert.Store(newTestHostCert(t, 3, 500))
+	if err := rekey(trC, trS, signer); err == nil {
+		t.Fatal("rekey with an expired host certificate succeeded")
+	}
+	if n := calls.Load(); n != 3 {
+		t.Errorf("host key callback called %d times, want 3", n)
+	}
 }
 
 // errorKeyingTransport generates errors after a given number of
@@ -989,13 +1129,11 @@ func TestStrictKEXResetSeqSuccessiveKEX(t *testing.T) {
 		t.Skip("see golang.org/issue/7237")
 	}
 
-	checker := &syncChecker{
-		waitCall: make(chan int, 10),
-		called:   make(chan int, 10),
-	}
+	checker := newSyncSigner(testSigners["ecdsa"])
+	checker.waitCall = make(chan int, 10)
 
 	checker.waitCall <- 1
-	trC, trS, err := handshakePair(&ClientConfig{HostKeyCallback: checker.Check}, "addr", false)
+	trC, trS, err := handshakePairWithHostKeys(&ClientConfig{HostKeyCallback: InsecureIgnoreHostKey()}, "addr", false, checker)
 	if err != nil {
 		t.Fatalf("handshakePair: %v", err)
 	}
@@ -1034,7 +1172,7 @@ func TestStrictKEXResetSeqSuccessiveKEX(t *testing.T) {
 	<-checker.called
 
 	// write a packet on the client, and then read it, to verify the key change has actually happened, since
-	// the HostKeyCallback is called _during_ the handshake, so isn't actually indicative of the handshake
+	// the host key is used _during_ the handshake, so isn't actually indicative of the handshake
 	// finishing.
 	dummyPacket := []byte{99}
 	if err := trS.writePacket(dummyPacket); err != nil {
@@ -1309,8 +1447,9 @@ func rekeyPair(t *testing.T, clientConf *ClientConfig) (client *Client, server *
 		c2.Close()
 	})
 
+	signer := newSyncSigner(testSigners["ecdsa"])
 	serverConf := &ServerConfig{NoClientAuth: true}
-	serverConf.AddHostKey(testSigners["ecdsa"])
+	serverConf.AddHostKey(signer)
 	serverErr := make(chan error, 1)
 	go func() {
 		var reqs <-chan *Request
@@ -1322,12 +1461,8 @@ func rekeyPair(t *testing.T, clientConf *ClientConfig) (client *Client, server *
 		serverErr <- err
 	}()
 
-	hostKeyChecked := make(chan struct{}, 1)
 	clientConf.User = "test"
-	clientConf.HostKeyCallback = func(string, net.Addr, PublicKey) error {
-		hostKeyChecked <- struct{}{}
-		return nil
-	}
+	clientConf.HostKeyCallback = InsecureIgnoreHostKey()
 	conn, chans, reqs, err := NewClientConn(c2, "", clientConf)
 	if err != nil {
 		t.Fatalf("NewClientConn: %v", err)
@@ -1335,14 +1470,14 @@ func rekeyPair(t *testing.T, clientConf *ClientConfig) (client *Client, server *
 	if err := <-serverErr; err != nil {
 		t.Fatalf("NewServerConn: %v", err)
 	}
-	<-hostKeyChecked
+	<-signer.called
 	client = NewClient(conn, chans, reqs)
 	t.Cleanup(func() { client.Close() })
 
 	rekey = func() {
 		t.Helper()
 		conn.(*connection).transport.(*handshakeTransport).requestKeyExchange()
-		<-hostKeyChecked
+		<-signer.called
 		// The request is queued until the key exchange completes, and the
 		// server reads it after completing its side.
 		if _, _, err := client.SendRequest("test@golang.org", true, nil); err != nil {

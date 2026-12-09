@@ -8,9 +8,12 @@ package ssh
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/ed25519"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/pem"
 	"errors"
@@ -18,6 +21,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh/testdata"
 )
 
 var mldsaAlgorithms = []string{KeyAlgoMLDSA44, KeyAlgoMLDSA65, KeyAlgoMLDSA87}
@@ -300,6 +306,30 @@ func TestMLDSAInvalidKeyValues(t *testing.T) {
 			_, err := NewSignerFromKey(&mldsa.PrivateKey{})
 			return err
 		}},
+		{"NewPublicKey composite zero", func() error {
+			_, err := NewPublicKey(&CompositePublicKey{})
+			return err
+		}},
+		{"NewPublicKey composite nil", func() error {
+			_, err := NewPublicKey((*CompositePublicKey)(nil))
+			return err
+		}},
+		{"NewSignerFromKey composite zero", func() error {
+			_, err := NewSignerFromKey(&CompositePrivateKey{})
+			return err
+		}},
+		{"MarshalPrivateKey composite zero", func() error {
+			_, err := MarshalPrivateKey(&CompositePrivateKey{}, "")
+			return err
+		}},
+		{"MarshalPrivateKey composite nil", func() error {
+			_, err := MarshalPrivateKey((*CompositePrivateKey)(nil), "")
+			return err
+		}},
+		{"Sign composite zero", func() error {
+			_, err := (&CompositePrivateKey{}).Sign(nil, []byte("data"), nil)
+			return err
+		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			defer func() {
@@ -328,20 +358,36 @@ func TestMLDSAInvalidKeyValues(t *testing.T) {
 
 func TestMLDSADefault(t *testing.T) {
 	// The ML-DSA algorithms are negotiated without any configuration on either
-	// side, but come last, so that adding an ML-DSA host key to a server
-	// doesn't change the key its clients already know.
+	// side. As in OpenSSH, the ML-DSA certificates come after the other
+	// certificates and the ML-DSA keys come last, so that adding an ML-DSA
+	// host key to a server doesn't change the key its clients already know.
 	for _, tt := range []struct {
 		name  string
 		algos []string
-		want  []string
 	}{
-		{"supportedHostKeyAlgos", supportedHostKeyAlgos, slices.Concat(mldsaCertAlgos, mldsaKeyAlgos)},
-		{"defaultHostKeyAlgos", defaultHostKeyAlgos, slices.Concat(mldsaCertAlgos, mldsaKeyAlgos)},
-		{"supportedPubKeyAuthAlgos", supportedPubKeyAuthAlgos, mldsaKeyAlgos},
-		{"defaultPubKeyAuthAlgos", defaultPubKeyAuthAlgos, mldsaKeyAlgos},
+		{"supportedHostKeyAlgos", supportedHostKeyAlgos},
+		{"defaultHostKeyAlgos", defaultHostKeyAlgos},
 	} {
-		if tail := tt.algos[len(tt.algos)-len(tt.want):]; !slices.Equal(tail, tt.want) {
-			t.Errorf("%s ends with %v, want %v", tt.name, tail, tt.want)
+		certs := slices.IndexFunc(tt.algos, func(algo string) bool {
+			_, isCert := certKeyAlgoNames[algo]
+			return !isCert
+		})
+		if got := tt.algos[certs-len(mldsaCertAlgos) : certs]; !slices.Equal(got, mldsaCertAlgos) {
+			t.Errorf("%s: the last certificate algorithms are %v, want %v", tt.name, got, mldsaCertAlgos)
+		}
+		if tail := tt.algos[len(tt.algos)-len(mldsaKeyAlgos):]; !slices.Equal(tail, mldsaKeyAlgos) {
+			t.Errorf("%s ends with %v, want %v", tt.name, tail, mldsaKeyAlgos)
+		}
+	}
+	for _, tt := range []struct {
+		name  string
+		algos []string
+	}{
+		{"supportedPubKeyAuthAlgos", supportedPubKeyAuthAlgos},
+		{"defaultPubKeyAuthAlgos", defaultPubKeyAuthAlgos},
+	} {
+		if tail := tt.algos[len(tt.algos)-len(mldsaKeyAlgos):]; !slices.Equal(tail, mldsaKeyAlgos) {
+			t.Errorf("%s ends with %v, want %v", tt.name, tail, mldsaKeyAlgos)
 		}
 	}
 
@@ -678,5 +724,490 @@ func TestMLDSACertificateClientServer(t *testing.T) {
 	defer conn.Close()
 	if err := <-serverErr; err != nil {
 		t.Errorf("server handshake: %v", err)
+	}
+}
+
+var mldsa44Ed25519Params = compositeAlgos[KeyAlgoMLDSA44Ed25519]
+
+func compositeTestSigner(t *testing.T) Signer {
+	t.Helper()
+	key, err := GenerateCompositeKey(KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatalf("GenerateCompositeKey: %v", err)
+	}
+	signer, err := NewSignerFromKey(key)
+	if err != nil {
+		t.Fatalf("NewSignerFromKey: %v", err)
+	}
+	return signer
+}
+
+func decodeTestVector(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestCompositeTestVector(t *testing.T) {
+	tv := testdata.MLDSA44Ed25519TestVector
+	m := decodeTestVector(t, tv.M)
+	ctx := decodeTestVector(t, tv.Ctx)
+	pk := decodeTestVector(t, tv.PK)
+	sk := decodeTestVector(t, tv.SK)
+	s := decodeTestVector(t, tv.S)
+	sWithContext := decodeTestVector(t, tv.SWithContext)
+
+	priv, err := NewCompositePrivateKey(KeyAlgoMLDSA44Ed25519, sk)
+	if err != nil {
+		t.Fatalf("NewCompositePrivateKey: %v", err)
+	}
+	if !bytes.Equal(priv.Bytes(), sk) {
+		t.Error("Bytes() differs from the seed")
+	}
+	if !bytes.Equal(priv.publicKey().bytes(), pk) {
+		t.Error("derived public key differs from the test vector")
+	}
+	pub, err := newCompositePublicKey(KeyAlgoMLDSA44Ed25519, pk)
+	if err != nil {
+		t.Fatalf("newCompositePublicKey: %v", err)
+	}
+	if !pub.Equal(priv.Public()) {
+		t.Error("public keys are not Equal")
+	}
+
+	if err := pub.verify(m, nil, s); err != nil {
+		t.Errorf("verify(s): %v", err)
+	}
+	if err := pub.verify(m, ctx, sWithContext); err != nil {
+		t.Errorf("verify(sWithContext): %v", err)
+	}
+	if err := pub.verify(m, nil, sWithContext); err == nil {
+		t.Error("sWithContext verified without the context")
+	}
+	if err := pub.verify(m, ctx, s); err == nil {
+		t.Error("s verified with a context")
+	}
+
+	for _, c := range [][]byte{nil, ctx} {
+		sig, err := priv.sign(m, c)
+		if err != nil {
+			t.Fatalf("sign: %v", err)
+		}
+		if len(sig) != mldsa44Ed25519Params.signatureSize() {
+			t.Errorf("signature is %d bytes, want %d", len(sig), mldsa44Ed25519Params.signatureSize())
+		}
+		if err := pub.verify(m, c, sig); err != nil {
+			t.Errorf("verify: %v", err)
+		}
+	}
+
+	// Corrupt the ML-DSA and the Ed25519 signature in turn.
+	for _, i := range []int{0, mldsa44Ed25519Params.signatureSize() - 1} {
+		bad := bytes.Clone(s)
+		bad[i] ^= 1
+		if err := pub.verify(m, nil, bad); err == nil {
+			t.Errorf("signature with byte %d modified verified", i)
+		}
+	}
+	if err := pub.verify(m, nil, s[:len(s)-1]); err == nil {
+		t.Error("truncated signature verified")
+	}
+	if _, err := priv.sign(m, make([]byte, 256)); err == nil {
+		t.Error("sign accepted a context longer than 255 bytes")
+	}
+}
+
+func TestCompositeSignAndVerify(t *testing.T) {
+	signer := compositeTestSigner(t)
+	pub := signer.PublicKey()
+	if pub.Type() != KeyAlgoMLDSA44Ed25519 {
+		t.Errorf("Type() = %q, want %q", pub.Type(), KeyAlgoMLDSA44Ed25519)
+	}
+	if algos := signer.(AlgorithmSigner).(MultiAlgorithmSigner).Algorithms(); !slices.Equal(algos, []string{KeyAlgoMLDSA44Ed25519}) {
+		t.Errorf("Algorithms() = %v", algos)
+	}
+
+	blob := pub.Marshal()
+	if want := 4 + len(KeyAlgoMLDSA44Ed25519) + 4 + mldsa44Ed25519Params.publicKeySize(); len(blob) != want {
+		t.Errorf("marshaled key is %d bytes, want %d", len(blob), want)
+	}
+	parsed, err := ParsePublicKey(blob)
+	if err != nil {
+		t.Fatalf("ParsePublicKey: %v", err)
+	}
+	if !bytes.Equal(parsed.Marshal(), blob) {
+		t.Error("marshaled parsed key differs from the original")
+	}
+
+	data := []byte("sign me")
+	sig, err := signer.Sign(rand.Reader, data)
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if sig.Format != KeyAlgoMLDSA44Ed25519 || len(sig.Blob) != mldsa44Ed25519Params.signatureSize() {
+		t.Errorf("signature format %q, %d bytes", sig.Format, len(sig.Blob))
+	}
+	if err := parsed.Verify(data, sig); err != nil {
+		t.Errorf("Verify: %v", err)
+	}
+	if err := parsed.Verify([]byte("other data"), sig); err == nil {
+		t.Error("Verify accepted a signature of different data")
+	}
+	if err := parsed.Verify(data, &Signature{Format: KeyAlgoED25519, Blob: sig.Blob}); err == nil {
+		t.Error("Verify accepted a signature with a different format")
+	}
+	if _, err := signer.(AlgorithmSigner).SignWithAlgorithm(rand.Reader, data, KeyAlgoMLDSA44); err == nil {
+		t.Error("SignWithAlgorithm accepted an ML-DSA-44 signature")
+	}
+
+	key := parsed.(CryptoPublicKey).CryptoPublicKey()
+	if _, ok := key.(*CompositePublicKey); !ok {
+		t.Fatalf("CryptoPublicKey returned %T", key)
+	}
+	if pub2, err := NewPublicKey(key); err != nil || !bytes.Equal(pub2.Marshal(), blob) {
+		t.Errorf("NewPublicKey: %v", err)
+	}
+
+	priv, err := GenerateCompositeKey(KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := priv.Sign(rand.Reader, data, crypto.SHA512); err == nil {
+		t.Error("Sign accepted a hashed message")
+	}
+	if _, err := priv.Sign(rand.Reader, data, &mldsa.Options{Context: "context"}); err == nil {
+		t.Error("Sign accepted an ML-DSA context")
+	}
+	if _, err := priv.Sign(rand.Reader, data, &ed25519.Options{Context: "context"}); err == nil {
+		t.Error("Sign accepted an Ed25519 context")
+	}
+	if _, err := priv.Sign(rand.Reader, data, &mldsa.Options{}); err != nil {
+		t.Errorf("Sign with empty options: %v", err)
+	}
+	if !priv.Equal(priv) || priv.Equal(key) || priv.Equal((*CompositePrivateKey)(nil)) ||
+		priv.Equal(&CompositePrivateKey{}) {
+		t.Error("unexpected private key Equal result")
+	}
+	if !priv.publicKey().Equal(priv.Public()) || priv.publicKey().Equal((*CompositePublicKey)(nil)) ||
+		priv.publicKey().Equal(&CompositePublicKey{}) {
+		t.Error("unexpected public key Equal result")
+	}
+}
+
+func TestCompositeAlgorithm(t *testing.T) {
+	priv, err := GenerateCompositeKey(KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := priv.Algorithm(); got != KeyAlgoMLDSA44Ed25519 {
+		t.Errorf("private key Algorithm() = %q, want %q", got, KeyAlgoMLDSA44Ed25519)
+	}
+	if got := priv.Public().(*CompositePublicKey).Algorithm(); got != KeyAlgoMLDSA44Ed25519 {
+		t.Errorf("public key Algorithm() = %q, want %q", got, KeyAlgoMLDSA44Ed25519)
+	}
+	if got := (&CompositePrivateKey{}).Algorithm(); got != "" {
+		t.Errorf("zero private key Algorithm() = %q", got)
+	}
+	if got := (&CompositePublicKey{}).Algorithm(); got != "" {
+		t.Errorf("zero public key Algorithm() = %q", got)
+	}
+
+	for _, algo := range []string{"", KeyAlgoED25519, KeyAlgoMLDSA44, CertAlgoMLDSA44Ed25519} {
+		if _, err := GenerateCompositeKey(algo); !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("GenerateCompositeKey(%q): got %v, want %v", algo, err, errors.ErrUnsupported)
+		}
+		if _, err := NewCompositePrivateKey(algo, priv.Bytes()); !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("NewCompositePrivateKey(%q): got %v, want %v", algo, err, errors.ErrUnsupported)
+		}
+	}
+}
+
+func TestCompositeParsePublicKeyRejectsInvalid(t *testing.T) {
+	for _, n := range []int{0, mldsa44Ed25519Params.publicKeySize() - 1, mldsa44Ed25519Params.publicKeySize() + 1} {
+		blob := Marshal(struct {
+			Name     string
+			KeyBytes []byte
+		}{KeyAlgoMLDSA44Ed25519, make([]byte, n)})
+		if _, err := ParsePublicKey(blob); err == nil {
+			t.Errorf("ParsePublicKey accepted a %d bytes key", n)
+		}
+	}
+	if _, err := NewCompositePrivateKey(KeyAlgoMLDSA44Ed25519, make([]byte, mldsa44Ed25519Params.privateKeySize()-1)); err == nil {
+		t.Error("NewCompositePrivateKey accepted a short key")
+	}
+}
+
+func TestCompositeOpenSSHKeys(t *testing.T) {
+	pub, comment, _, _, err := ParseAuthorizedKey([]byte(testdata.MLDSA44Ed25519OpenSSHKey.PublicKey))
+	if err != nil {
+		t.Fatalf("ParseAuthorizedKey: %v", err)
+	}
+	if pub.Type() != KeyAlgoMLDSA44Ed25519 || comment != "MLDSA44-ED25519 test key #1" {
+		t.Errorf("unexpected key type %q or comment %q", pub.Type(), comment)
+	}
+	if got := FingerprintSHA256(pub); got != testdata.MLDSA44Ed25519OpenSSHKey.Fingerprint {
+		t.Errorf("FingerprintSHA256 = %q, want %q", got, testdata.MLDSA44Ed25519OpenSSHKey.Fingerprint)
+	}
+	if got, want := string(MarshalAuthorizedKey(pub)), strings.Join(strings.Fields(testdata.MLDSA44Ed25519OpenSSHKey.PublicKey)[:2], " ")+"\n"; got != want {
+		t.Error("MarshalAuthorizedKey differs from the original")
+	}
+
+	check := func(t *testing.T, raw interface{}) *CompositePrivateKey {
+		t.Helper()
+		key, ok := raw.(*CompositePrivateKey)
+		if !ok {
+			t.Fatalf("got %T, want *CompositePrivateKey", raw)
+		}
+		signer, err := NewSignerFromKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(signer.PublicKey().Marshal(), pub.Marshal()) {
+			t.Fatal("private key doesn't match the public key")
+		}
+		data := []byte("sign me")
+		sig, err := signer.Sign(rand.Reader, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pub.Verify(data, sig); err != nil {
+			t.Errorf("Verify: %v", err)
+		}
+		return key
+	}
+
+	raw, err := ParseRawPrivateKey([]byte(testdata.MLDSA44Ed25519OpenSSHKey.PrivateKey))
+	if err != nil {
+		t.Fatalf("ParseRawPrivateKey: %v", err)
+	}
+	key := check(t, raw)
+
+	if _, err := ParseRawPrivateKey([]byte(testdata.MLDSA44Ed25519OpenSSHKey.EncryptedPrivateKey)); !errors.As(err, new(*PassphraseMissingError)) {
+		t.Errorf("ParseRawPrivateKey of an encrypted key: %v", err)
+	}
+	raw, err = ParseRawPrivateKeyWithPassphrase([]byte(testdata.MLDSA44Ed25519OpenSSHKey.EncryptedPrivateKey), []byte(testdata.MLDSA44Ed25519OpenSSHKey.Passphrase))
+	if err != nil {
+		t.Fatalf("ParseRawPrivateKeyWithPassphrase: %v", err)
+	}
+	if !check(t, raw).Equal(key) {
+		t.Error("the encrypted key differs from the unencrypted one")
+	}
+
+	block, err := MarshalPrivateKey(key, "MLDSA44-ED25519 test key #1")
+	if err != nil {
+		t.Fatalf("MarshalPrivateKey: %v", err)
+	}
+	raw, err = ParseRawPrivateKey(pem.EncodeToMemory(block))
+	if err != nil {
+		t.Fatalf("ParseRawPrivateKey: %v", err)
+	}
+	if !check(t, raw).Equal(key) {
+		t.Error("MarshalPrivateKey round trip changed the key")
+	}
+	// The original file only differs in the random check bytes.
+	orig, _ := pem.Decode([]byte(testdata.MLDSA44Ed25519OpenSSHKey.PrivateKey))
+	if len(orig.Bytes) != len(block.Bytes) {
+		t.Errorf("marshaled key is %d bytes, want %d", len(block.Bytes), len(orig.Bytes))
+	}
+
+	block, err = MarshalPrivateKeyWithPassphrase(key, "", []byte("passphrase"))
+	if err != nil {
+		t.Fatalf("MarshalPrivateKeyWithPassphrase: %v", err)
+	}
+	raw, err = ParseRawPrivateKeyWithPassphrase(pem.EncodeToMemory(block), []byte("passphrase"))
+	if err != nil {
+		t.Fatalf("ParseRawPrivateKeyWithPassphrase: %v", err)
+	}
+	if !check(t, raw).Equal(key) {
+		t.Error("MarshalPrivateKeyWithPassphrase round trip changed the key")
+	}
+
+	// A public key that doesn't match the seed must be rejected.
+	other, err := GenerateCompositeKey(KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, rest, err := marshalOpenSSHCompositePrivateKey(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields openSSHCompositePrivateKey
+	if err := Unmarshal(rest, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields.Pub = other.publicKey().bytes()
+	if _, err := parseOpenSSHCompositePrivateKey(KeyAlgoMLDSA44Ed25519, Marshal(fields)); err == nil {
+		t.Error("parsed a private key with a mismatched public key")
+	}
+}
+
+func TestCompositeOpenSSHCertificate(t *testing.T) {
+	pub, _, _, _, err := ParseAuthorizedKey([]byte(testdata.MLDSA44Ed25519OpenSSHKey.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, _, _, _, err := ParseAuthorizedKey([]byte(testdata.MLDSA44Ed25519OpenSSHKey.Certificate))
+	if err != nil {
+		t.Fatalf("ParseAuthorizedKey: %v", err)
+	}
+	cert, ok := parsed.(*Certificate)
+	if !ok {
+		t.Fatalf("got %T, want *Certificate", parsed)
+	}
+	if cert.Type() != CertAlgoMLDSA44Ed25519 {
+		t.Errorf("Type() = %q, want %q", cert.Type(), CertAlgoMLDSA44Ed25519)
+	}
+	if !bytes.Equal(cert.Key.Marshal(), pub.Marshal()) {
+		t.Error("certified key differs from the public key")
+	}
+	if cert.CertType != HostCert || cert.KeyId != "julius" || cert.Serial != 8 ||
+		!slices.Equal(cert.ValidPrincipals, []string{"host1", "host2"}) {
+		t.Errorf("unexpected certificate fields: %+v", cert)
+	}
+	if got, want := strings.Fields(string(MarshalAuthorizedKey(cert)))[1], strings.Fields(testdata.MLDSA44Ed25519OpenSSHKey.Certificate)[1]; got != want {
+		t.Error("MarshalAuthorizedKey changed the certificate")
+	}
+
+	checker := &CertChecker{
+		IsHostAuthority: func(k PublicKey, _ string) bool {
+			return bytes.Equal(k.Marshal(), cert.SignatureKey.Marshal())
+		},
+		Clock: func() time.Time { return time.Date(2005, 1, 1, 0, 0, 0, 0, time.UTC) },
+	}
+	if err := checker.CheckCert("host1", cert); err != nil {
+		t.Errorf("CheckCert: %v", err)
+	}
+	cert.Serial++
+	if err := checker.CheckCert("host1", cert); err == nil {
+		t.Error("CheckCert accepted a modified certificate")
+	}
+}
+
+func TestCompositeCertificate(t *testing.T) {
+	if certAlgo, ok := certificateAlgo(KeyAlgoMLDSA44Ed25519); !ok || certAlgo != CertAlgoMLDSA44Ed25519 {
+		t.Errorf("certificateAlgo = %q, %v", certAlgo, ok)
+	}
+	authority := compositeTestSigner(t)
+	subject := compositeTestSigner(t)
+	cert := &Certificate{
+		Key:             subject.PublicKey(),
+		CertType:        UserCert,
+		KeyId:           "testuser",
+		ValidPrincipals: []string{"testuser"},
+		ValidBefore:     CertTimeInfinity,
+	}
+	if err := cert.SignCert(rand.Reader, authority); err != nil {
+		t.Fatalf("SignCert: %v", err)
+	}
+	if cert.Type() != CertAlgoMLDSA44Ed25519 || cert.Signature.Format != KeyAlgoMLDSA44Ed25519 {
+		t.Errorf("Type() = %q, signature format %q", cert.Type(), cert.Signature.Format)
+	}
+	parsed, err := ParsePublicKey(cert.Marshal())
+	if err != nil {
+		t.Fatalf("ParsePublicKey: %v", err)
+	}
+	if !bytes.Equal(parsed.Marshal(), cert.Marshal()) {
+		t.Error("certificate round trip changed the certificate")
+	}
+	checker := &CertChecker{IsUserAuthority: func(k PublicKey) bool {
+		return bytes.Equal(k.Marshal(), authority.PublicKey().Marshal())
+	}}
+	if err := checker.CheckCert("testuser", parsed.(*Certificate)); err != nil {
+		t.Errorf("CheckCert: %v", err)
+	}
+}
+
+func TestCompositeClientServer(t *testing.T) {
+	authority := compositeTestSigner(t)
+	isAuthority := func(k PublicKey) bool {
+		return bytes.Equal(k.Marshal(), authority.PublicKey().Marshal())
+	}
+	certSigner := func(certType uint32, principal string) Signer {
+		key := compositeTestSigner(t)
+		cert := &Certificate{
+			Key:             key.PublicKey(),
+			CertType:        certType,
+			ValidPrincipals: []string{principal},
+			ValidBefore:     CertTimeInfinity,
+		}
+		if err := cert.SignCert(rand.Reader, authority); err != nil {
+			t.Fatalf("SignCert: %v", err)
+		}
+		signer, err := NewCertSigner(cert, key)
+		if err != nil {
+			t.Fatalf("NewCertSigner: %v", err)
+		}
+		return signer
+	}
+
+	// The server also has an Ed25519 host key: the client asks for the raw
+	// composite key explicitly, and gets the composite certificate by default.
+	for _, tt := range []struct {
+		name         string
+		hostSigner   Signer
+		userSigner   Signer
+		hostKeyAlgos []string
+		hostAlgo     string
+	}{
+		{"plain", compositeTestSigner(t), compositeTestSigner(t), []string{KeyAlgoMLDSA44Ed25519}, KeyAlgoMLDSA44Ed25519},
+		{"certificate", certSigner(HostCert, "hostname"), certSigner(UserCert, "testuser"), nil, CertAlgoMLDSA44Ed25519},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c1, c2, err := netPipe()
+			if err != nil {
+				t.Fatalf("netPipe: %v", err)
+			}
+			defer c1.Close()
+			defer c2.Close()
+
+			checker := &CertChecker{
+				IsUserAuthority: isAuthority,
+				IsHostAuthority: func(k PublicKey, addr string) bool { return isAuthority(k) },
+				UserKeyFallback: func(conn ConnMetadata, key PublicKey) (*Permissions, error) {
+					if !bytes.Equal(key.Marshal(), tt.userSigner.PublicKey().Marshal()) {
+						return nil, errors.New("unknown key")
+					}
+					return nil, nil
+				},
+				HostKeyFallback: func(_ string, _ net.Addr, key PublicKey) error {
+					if !bytes.Equal(key.Marshal(), tt.hostSigner.PublicKey().Marshal()) {
+						return errors.New("unknown host key")
+					}
+					return nil
+				},
+			}
+			serverConf := &ServerConfig{PublicKeyCallback: checker.Authenticate}
+			serverConf.AddHostKey(testSigners["ed25519"])
+			serverConf.AddHostKey(tt.hostSigner)
+			serverErr := make(chan error, 1)
+			go func() {
+				_, _, _, err := NewServerConn(c1, serverConf)
+				serverErr <- err
+			}()
+
+			var hostKey PublicKey
+			conn, _, _, err := NewClientConn(c2, "hostname:22", &ClientConfig{
+				User:              "testuser",
+				Auth:              []AuthMethod{PublicKeys(tt.userSigner)},
+				HostKeyAlgorithms: tt.hostKeyAlgos,
+				HostKeyCallback: func(hostname string, remote net.Addr, key PublicKey) error {
+					hostKey = key
+					return checker.CheckHostKey(hostname, remote, key)
+				},
+			})
+			if err != nil {
+				t.Fatalf("client handshake: %v (server: %v)", err, <-serverErr)
+			}
+			defer conn.Close()
+			if err := <-serverErr; err != nil {
+				t.Errorf("server handshake: %v", err)
+			}
+			if hostKey.Type() != tt.hostAlgo {
+				t.Errorf("host key type %q, want %q", hostKey.Type(), tt.hostAlgo)
+			}
+		})
 	}
 }

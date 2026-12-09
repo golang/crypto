@@ -8,6 +8,7 @@ package agent
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/mldsa"
 	"crypto/rand"
 	"errors"
@@ -26,6 +27,22 @@ func TestMLDSAKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	testMLDSAKeys(t, key, certKey, ssh.KeyAlgoMLDSA65, ssh.CertAlgoMLDSA65v01Go, ssh.KeyAlgoMLDSA44, false)
+}
+
+func TestCompositeKeys(t *testing.T) {
+	key, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certKey, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testMLDSAKeys(t, key, certKey, ssh.KeyAlgoMLDSA44Ed25519, ssh.CertAlgoMLDSA44Ed25519, ssh.KeyAlgoMLDSA44, true)
+}
+
+func testMLDSAKeys(t *testing.T, key, certKey crypto.Signer, algo, certAlgo, otherAlgo string, addable bool) {
 	certSigner, err := ssh.NewSignerFromKey(certKey)
 	if err != nil {
 		t.Fatal(err)
@@ -41,23 +58,25 @@ func TestMLDSAKeys(t *testing.T) {
 	}
 
 	keyring := NewKeyring()
-	for _, k := range []AddedKey{
-		{PrivateKey: key, Comment: "key"},
-		{PrivateKey: certKey, Certificate: cert, Comment: "cert"},
-	} {
-		if err := keyring.Add(k); err != nil {
-			t.Fatalf("Keyring.Add: %v", err)
-		}
-	}
 	agent, cleanup := startAgent(t, keyring)
 	defer cleanup()
 
 	for _, k := range []AddedKey{
-		{PrivateKey: key},
-		{PrivateKey: certKey, Certificate: cert},
+		{PrivateKey: key, Comment: "key"},
+		{PrivateKey: certKey, Certificate: cert, Comment: "cert", LifetimeSecs: 3600},
 	} {
-		if err := agent.Add(k); err == nil || !strings.Contains(err.Error(), "unsupported key type") {
+		err := agent.Add(k)
+		if addable {
+			if err != nil {
+				t.Fatalf("Add over the protocol: %v", err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "unsupported key type") {
 			t.Errorf("Add over the protocol: %v, want an unsupported key type error", err)
+		}
+		if err := keyring.Add(k); err != nil {
+			t.Fatalf("Keyring.Add: %v", err)
 		}
 	}
 
@@ -65,7 +84,8 @@ func TestMLDSAKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if len(keys) != 2 || keys[0].Type() != ssh.KeyAlgoMLDSA65 || keys[1].Type() != ssh.CertAlgoMLDSA65v01Go {
+	if len(keys) != 2 || keys[0].Type() != algo || keys[1].Type() != certAlgo ||
+		keys[0].Comment != "key" || keys[1].Comment != "cert" {
 		t.Fatalf("List returned %v", keys)
 	}
 	data := []byte("sign me")
@@ -90,11 +110,11 @@ func TestMLDSAKeys(t *testing.T) {
 		t.Fatalf("Signers: %v", err)
 	}
 	as := signers[1].(ssh.AlgorithmSigner)
-	if _, err := as.SignWithAlgorithm(rand.Reader, data, ssh.KeyAlgoMLDSA65); err != nil {
-		t.Errorf("SignWithAlgorithm(%s): %v", ssh.KeyAlgoMLDSA65, err)
+	if _, err := as.SignWithAlgorithm(rand.Reader, data, algo); err != nil {
+		t.Errorf("SignWithAlgorithm(%s): %v", algo, err)
 	}
-	if _, err := as.SignWithAlgorithm(rand.Reader, data, ssh.KeyAlgoMLDSA44); err == nil {
-		t.Errorf("SignWithAlgorithm(%s) accepted the wrong algorithm", ssh.KeyAlgoMLDSA44)
+	if _, err := as.SignWithAlgorithm(rand.Reader, data, otherAlgo); err == nil {
+		t.Errorf("SignWithAlgorithm(%s) accepted the wrong algorithm", otherAlgo)
 	}
 
 	checker := &ssh.CertChecker{IsUserAuthority: func(k ssh.PublicKey) bool {
@@ -122,7 +142,7 @@ func TestMLDSAKeys(t *testing.T) {
 			defer b.Close()
 
 			serverConf := &ssh.ServerConfig{
-				PublicKeyAuthAlgorithms: []string{ssh.KeyAlgoMLDSA65},
+				PublicKeyAuthAlgorithms: []string{algo},
 				PublicKeyCallback:       tt.accept,
 			}
 			serverConf.AddHostKey(testSigners["ed25519"])

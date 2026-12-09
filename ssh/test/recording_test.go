@@ -88,8 +88,7 @@ type storedHostKey struct {
 	// keys map from an algorithm string to binary key data.
 	keys map[string][]byte
 
-	// checkCount counts the Check calls. Used for testing
-	// rekeying.
+	// checkCount counts the Check calls.
 	checkCount int
 }
 
