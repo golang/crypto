@@ -367,13 +367,6 @@ type Order struct {
 	// NotAfter is the requested value of the notAfter field in the certificate.
 	NotAfter time.Time
 
-	// Profile the certificate profile to use with the order (optional)
-	// available profiles are defined by the ACME server and listed in the
-	// ACME server's directory response.
-	//
-	// RFC: https://datatracker.ietf.org/doc/draft-aaron-acme-profiles/
-	Profile string
-
 	// AuthzURLs represents authorizations to complete before a certificate
 	// for identifiers specified in the order can be issued.
 	// It also contains unexpired authorizations that the client has completed
