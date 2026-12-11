@@ -18,13 +18,14 @@ import (
 )
 
 // The public key sizes, from [SSH-MLDSA], Section 3, and [SSH-COMPOSITE-SIGS],
-// Section 4.1.1.1, spelled out because crypto/mldsa is not available in this
-// build.
+// Sections 4.1.1.1 and 4.1.2.1, spelled out because crypto/mldsa is not
+// available in this build.
 var mldsaPublicKeySizes = map[string]int{
 	KeyAlgoMLDSA44:        1312,
 	KeyAlgoMLDSA65:        1952,
 	KeyAlgoMLDSA87:        2592,
 	KeyAlgoMLDSA44Ed25519: 1344,
+	KeyAlgoMLDSA87P384:    2592 + 4 + 97,
 }
 
 func TestMLDSAUnsupported(t *testing.T) {
@@ -195,11 +196,13 @@ func TestMLDSAUnsupportedKeyTypes(t *testing.T) {
 }
 
 func TestCompositeUnsupported(t *testing.T) {
-	if _, err := GenerateCompositeKey(KeyAlgoMLDSA44Ed25519); !errors.Is(err, errors.ErrUnsupported) {
-		t.Errorf("GenerateCompositeKey: got %v, want %v", err, errors.ErrUnsupported)
-	}
-	if _, err := NewCompositePrivateKey(KeyAlgoMLDSA44Ed25519, make([]byte, 64)); !errors.Is(err, errors.ErrUnsupported) {
-		t.Errorf("NewCompositePrivateKey: got %v, want %v", err, errors.ErrUnsupported)
+	for _, algo := range []string{KeyAlgoMLDSA44Ed25519, KeyAlgoMLDSA87P384} {
+		if _, err := GenerateCompositeKey(algo); !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("GenerateCompositeKey(%q): got %v, want %v", algo, err, errors.ErrUnsupported)
+		}
+		if _, err := NewCompositePrivateKey(algo, make([]byte, 64)); !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("NewCompositePrivateKey(%q): got %v, want %v", algo, err, errors.ErrUnsupported)
+		}
 	}
 	if _, err := (&CompositePrivateKey{}).Sign(nil, []byte("message"), nil); !errors.Is(err, errors.ErrUnsupported) {
 		t.Errorf("Sign: got %v, want %v", err, errors.ErrUnsupported)
@@ -215,8 +218,24 @@ func TestCompositeUnsupported(t *testing.T) {
 	}
 }
 
+// compositeOpenSSHTestKey is the type of the OpenSSH composite test keys.
+type compositeOpenSSHTestKey = struct {
+	PrivateKey, EncryptedPrivateKey, Passphrase string
+	PublicKey, Fingerprint, Certificate         string
+}
+
 func TestCompositeUnsupportedEncodings(t *testing.T) {
-	key := testdata.MLDSA44Ed25519OpenSSHKey
+	for name, key := range map[string]compositeOpenSSHTestKey{
+		KeyAlgoMLDSA44Ed25519: testdata.MLDSA44Ed25519OpenSSHKey,
+		KeyAlgoMLDSA87P384:    testdata.MLDSA87P384OpenSSHKey,
+	} {
+		t.Run(name, func(t *testing.T) {
+			testCompositeUnsupportedEncodings(t, key)
+		})
+	}
+}
+
+func testCompositeUnsupportedEncodings(t *testing.T, key compositeOpenSSHTestKey) {
 	if _, _, _, _, err := ParseAuthorizedKey([]byte(key.PublicKey)); !errors.Is(err, errors.ErrUnsupported) {
 		t.Errorf("ParseAuthorizedKey: got %v, want %v", err, errors.ErrUnsupported)
 	}

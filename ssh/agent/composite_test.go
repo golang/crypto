@@ -20,8 +20,26 @@ import (
 	"golang.org/x/crypto/ssh/testdata"
 )
 
+type compositeTestKey struct {
+	algo, certAlgo          string
+	privateKey, certificate string
+}
+
+var compositeTestKeys = []compositeTestKey{
+	{ssh.KeyAlgoMLDSA44Ed25519, ssh.CertAlgoMLDSA44Ed25519, testdata.MLDSA44Ed25519OpenSSHKey.PrivateKey, testdata.MLDSA44Ed25519OpenSSHKey.Certificate},
+	{ssh.KeyAlgoMLDSA87P384, ssh.CertAlgoMLDSA87P384, testdata.MLDSA87P384OpenSSHKey.PrivateKey, testdata.MLDSA87P384OpenSSHKey.Certificate},
+}
+
 func TestCompositeAddIdentityFormat(t *testing.T) {
-	raw, err := ssh.ParseRawPrivateKey([]byte(testdata.MLDSA44Ed25519OpenSSHKey.PrivateKey))
+	for _, tk := range compositeTestKeys {
+		t.Run(tk.algo, func(t *testing.T) {
+			testCompositeAddIdentityFormat(t, tk)
+		})
+	}
+}
+
+func testCompositeAddIdentityFormat(t *testing.T, tk compositeTestKey) {
+	raw, err := ssh.ParseRawPrivateKey([]byte(tk.privateKey))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +47,7 @@ func TestCompositeAddIdentityFormat(t *testing.T) {
 	if !ok {
 		t.Fatalf("got %T, want *ssh.CompositePrivateKey", raw)
 	}
-	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(testdata.MLDSA44Ed25519OpenSSHKey.Certificate))
+	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(tk.certificate))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,13 +75,13 @@ func TestCompositeAddIdentityFormat(t *testing.T) {
 				Name      string
 				Pub, Priv []byte
 				Comment   string
-			}{ssh.KeyAlgoMLDSA44Ed25519, keyBlob.KeyBytes, priv.Bytes(), "key"})...)
+			}{tk.algo, keyBlob.KeyBytes, priv.Bytes(), "key"})...)
 			keyMsg = append(keyMsg, constraints...)
 			certMsg := append([]byte{msgType}, ssh.Marshal(struct {
 				Name            string
 				CertBytes, Priv []byte
 				Comment         string
-			}{ssh.CertAlgoMLDSA44Ed25519, cert.Marshal(), priv.Bytes(), "cert"})...)
+			}{tk.certAlgo, cert.Marshal(), priv.Bytes(), "cert"})...)
 			certMsg = append(certMsg, constraints...)
 
 			// The client sets the message type of constrained keys.
@@ -123,7 +141,15 @@ func TestCompositeAddIdentityFormat(t *testing.T) {
 }
 
 func TestCompositeAgent(t *testing.T) {
-	key, err := ssh.ParseRawPrivateKey([]byte(testdata.MLDSA44Ed25519OpenSSHKey.PrivateKey))
+	for _, tk := range compositeTestKeys {
+		t.Run(tk.algo, func(t *testing.T) {
+			testCompositeAgent(t, tk.algo, tk.privateKey)
+		})
+	}
+}
+
+func testCompositeAgent(t *testing.T, algo, privateKey string) {
+	key, err := ssh.ParseRawPrivateKey([]byte(privateKey))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,15 +170,16 @@ func TestCompositeAgent(t *testing.T) {
 	testKeyringAgent(t, key, nil, 0)
 	testKeyringAgent(t, key, cert, 0)
 
-	// ssh-agent supports ssh-mldsa44-ed25519 since OpenSSH 10.6. Ask the ssh
-	// next to it which key types it supports.
+	// ssh-agent supports ssh-mldsa44-ed25519 since OpenSSH 10.6, and
+	// ssh-mldsa87-p384 since the release after it. Ask the ssh next to it
+	// which key types it supports.
 	bin, err := exec.LookPath("ssh-agent")
 	if err != nil {
 		t.Skip("could not find ssh-agent")
 	}
 	out, err := exec.Command(filepath.Join(filepath.Dir(bin), "ssh"), "-Q", "key").Output()
-	if err != nil || !slices.Contains(strings.Fields(string(out)), ssh.KeyAlgoMLDSA44Ed25519) {
-		t.Skipf("%s doesn't support %s", bin, ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil || !slices.Contains(strings.Fields(string(out)), algo) {
+		t.Skipf("%s doesn't support %s", bin, algo)
 	}
 	testOpenSSHAgent(t, key, nil, 0)
 	testOpenSSHAgent(t, key, cert, 0)

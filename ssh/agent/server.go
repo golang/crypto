@@ -474,7 +474,7 @@ func (s *server) insertIdentity(req []byte) error {
 		addedKey, err = parseECDSAKey(req)
 	case ssh.KeyAlgoED25519:
 		addedKey, err = parseEd25519Key(req)
-	case ssh.KeyAlgoMLDSA44Ed25519:
+	case ssh.KeyAlgoMLDSA44Ed25519, ssh.KeyAlgoMLDSA87P384:
 		addedKey, err = parseCompositeKey(req)
 	case ssh.CertAlgoRSAv01:
 		addedKey, err = parseRSACert(req)
@@ -482,7 +482,7 @@ func (s *server) insertIdentity(req []byte) error {
 		addedKey, err = parseECDSACert(req)
 	case ssh.CertAlgoED25519v01:
 		addedKey, err = parseEd25519Cert(req)
-	case ssh.CertAlgoMLDSA44Ed25519:
+	case ssh.CertAlgoMLDSA44Ed25519, ssh.CertAlgoMLDSA87P384:
 		addedKey, err = parseCompositeCert(req)
 	default:
 		return fmt.Errorf("agent: not implemented: %q", record.Type)

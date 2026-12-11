@@ -264,11 +264,17 @@ func withMLDSAHostKeyAlgos(algos []string) []string {
 	return slices.Concat(algos[:i], mldsaCertAlgos, algos[i:], mldsaKeyAlgos)
 }
 
+// isNonDefaultMLDSAAlgo reports whether algo is an ML-DSA algorithm that is
+// supported but not enabled by default.
+func isNonDefaultMLDSAAlgo(algo string) bool {
+	return algo == KeyAlgoMLDSA87P384 || algo == CertAlgoMLDSA87P384
+}
+
 func init() {
 	supportedHostKeyAlgos = withMLDSAHostKeyAlgos(supportedHostKeyAlgos)
-	defaultHostKeyAlgos = withMLDSAHostKeyAlgos(defaultHostKeyAlgos)
+	defaultHostKeyAlgos = slices.DeleteFunc(withMLDSAHostKeyAlgos(defaultHostKeyAlgos), isNonDefaultMLDSAAlgo)
 	supportedPubKeyAuthAlgos = slices.Concat(supportedPubKeyAuthAlgos, mldsaKeyAlgos)
-	defaultPubKeyAuthAlgos = slices.Concat(defaultPubKeyAuthAlgos, mldsaKeyAlgos)
+	defaultPubKeyAuthAlgos = slices.DeleteFunc(slices.Concat(defaultPubKeyAuthAlgos, mldsaKeyAlgos), isNonDefaultMLDSAAlgo)
 
 	if fips140.Enabled() {
 		defaultHostKeyAlgos = slices.DeleteFunc(defaultHostKeyAlgos, func(algo string) bool {
@@ -293,7 +299,7 @@ func hashFunc(format string) (crypto.Hash, error) {
 	case KeyAlgoED25519:
 		// KeyAlgoED25519 doesn't pre-hash.
 		return 0, nil
-	case KeyAlgoMLDSA44, KeyAlgoMLDSA65, KeyAlgoMLDSA87, KeyAlgoMLDSA44Ed25519:
+	case KeyAlgoMLDSA44, KeyAlgoMLDSA65, KeyAlgoMLDSA87, KeyAlgoMLDSA44Ed25519, KeyAlgoMLDSA87P384:
 		// These algorithms sign the message directly. This case is not build
 		// tagged, availability is decided by mldsaKeyAlgos.
 		return 0, nil
@@ -377,7 +383,9 @@ func keyFormatForAlgorithm(sigAlgo string) string {
 		CertAlgoMLDSA65v01Go,
 		CertAlgoMLDSA87v01Go,
 		KeyAlgoMLDSA44Ed25519,
-		CertAlgoMLDSA44Ed25519:
+		CertAlgoMLDSA44Ed25519,
+		KeyAlgoMLDSA87P384,
+		CertAlgoMLDSA87P384:
 		if slices.Contains(mldsaKeyAlgos, sigAlgo) || slices.Contains(mldsaCertAlgos, sigAlgo) {
 			return sigAlgo
 		}
