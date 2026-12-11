@@ -235,10 +235,7 @@ func (test *clientTest) run(t *testing.T, write bool) {
 func recordingsClientConfig() *ssh.ClientConfig {
 	config := clientConfig()
 	config.SetDefaults()
-	// Remove ML-KEM since it only works with Go 1.24.
-	if config.KeyExchanges[0] == ssh.KeyExchangeMLKEM768X25519 {
-		config.KeyExchanges = config.KeyExchanges[1:]
-	}
+	config.KeyExchanges = removeMLKEM(config.KeyExchanges)
 	config.Auth = []ssh.AuthMethod{
 		ssh.PublicKeys(testSigners["rsa"]),
 	}
@@ -252,8 +249,9 @@ func TestClientKeyExchanges(t *testing.T) {
 	var keyExchanges []string
 	for _, kex := range config.KeyExchanges {
 		// Exclude ecdh for now, to make them deterministic we should use see a
-		// stream of fixed bytes as the random source.
-		if !strings.HasPrefix(kex, "ecdh-") {
+		// stream of fixed bytes as the random source. The same applies to the
+		// ML-KEM hybrids with NIST curves.
+		if !strings.HasPrefix(kex, "ecdh-") && kex != ssh.KeyExchangeMLKEM768P256 && kex != ssh.KeyExchangeMLKEM1024P384 {
 			keyExchanges = append(keyExchanges, kex)
 		}
 	}

@@ -211,6 +211,18 @@ func (test *serverTest) run(t *testing.T, write bool) {
 	}
 }
 
+// removeMLKEM removes the ML-KEM key exchanges, which are not part of the
+// recorded flows.
+func removeMLKEM(kexes []string) []string {
+	return slices.DeleteFunc(kexes, func(kex string) bool {
+		switch kex {
+		case ssh.KeyExchangeMLKEM768X25519, ssh.KeyExchangeMLKEM768P256, ssh.KeyExchangeMLKEM1024P384:
+			return true
+		}
+		return false
+	})
+}
+
 func removeMLDSA(algos []string) []string {
 	return slices.DeleteFunc(algos, func(algo string) bool {
 		switch algo {
@@ -228,11 +240,7 @@ func recordingsServerConfig() *ssh.ServerConfig {
 		},
 	}
 	config.SetDefaults()
-	// Remove ML-KEM since it only works with Go 1.24.
-	config.SetDefaults()
-	if config.KeyExchanges[0] == ssh.KeyExchangeMLKEM768X25519 {
-		config.KeyExchanges = config.KeyExchanges[1:]
-	}
+	config.KeyExchanges = removeMLKEM(config.KeyExchanges)
 	// Don't advertise the ML-DSA algorithms in the ext-info message, which is
 	// part of the recorded flows.
 	config.PublicKeyAuthAlgorithms = removeMLDSA(append(

@@ -60,6 +60,8 @@ const (
 	KeyExchangeDHGEXSHA256       = "diffie-hellman-group-exchange-sha256"
 	// KeyExchangeMLKEM768X25519 is supported from Go 1.24.
 	KeyExchangeMLKEM768X25519 = "mlkem768x25519-sha256"
+	KeyExchangeMLKEM768P256   = "mlkem768nistp256-sha256"
+	KeyExchangeMLKEM1024P384  = "mlkem1024nistp384-sha384"
 
 	// An alias for KeyExchangeCurve25519SHA256. This kex ID will be added if
 	// KeyExchangeCurve25519SHA256 is requested for backward compatibility with
@@ -85,6 +87,8 @@ var (
 	// package in preference order, excluding those with security issues.
 	supportedKexAlgos = []string{
 		KeyExchangeMLKEM768X25519,
+		KeyExchangeMLKEM768P256,
+		KeyExchangeMLKEM1024P384,
 		KeyExchangeCurve25519,
 		KeyExchangeECDHP256,
 		KeyExchangeECDHP384,
@@ -97,6 +101,8 @@ var (
 	// algorithms in preference order.
 	defaultKexAlgos = []string{
 		KeyExchangeMLKEM768X25519,
+		KeyExchangeMLKEM768P256,
+		KeyExchangeMLKEM1024P384,
 		KeyExchangeCurve25519,
 		KeyExchangeECDHP256,
 		KeyExchangeECDHP384,
