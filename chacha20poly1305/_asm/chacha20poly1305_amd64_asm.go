@@ -827,7 +827,7 @@ func openAVX2MainLoopDone() {
 	Label("openAVX2MainLoopDone")
 	Comment("Handle the various tail sizes efficiently")
 	TESTQ(inl, inl)
-	JE(LabelRef("openSSEFinalize"))
+	JE(LabelRef("openAVX2TailDone"))
 	CMPQ(inl, Imm(128))
 	JBE(LabelRef("openAVX2Tail128"))
 	CMPQ(inl, U32(256))
