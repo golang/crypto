@@ -455,3 +455,110 @@ func TestReadASN1Boolean(t *testing.T) {
 		}
 	}
 }
+
+func TestAddASN1BooleanWithTag(t *testing.T) {
+	tag := asn1.Tag(1).ContextSpecific()
+	for _, test := range []struct {
+		value bool
+		want  []byte
+	}{
+		{false, []byte{0x81, 0x01, 0x00}},
+		{true, []byte{0x81, 0x01, 0xff}},
+	} {
+		var b Builder
+		b.AddASN1BooleanWithTag(test.value, tag)
+		got, err := b.Bytes()
+		if err != nil || !bytes.Equal(got, test.want) {
+			t.Errorf("AddASN1BooleanWithTag(%t, %x) = %x, %v; want %x", test.value, tag, got, err, test.want)
+		}
+	}
+
+	for _, tag := range []asn1.Tag{tag.Constructed(), asn1.Tag(31).ContextSpecific()} {
+		var b Builder
+		b.AddASN1BooleanWithTag(true, tag)
+		if _, err := b.Bytes(); err == nil {
+			t.Errorf("AddASN1BooleanWithTag allowed invalid tag %x", tag)
+		}
+	}
+
+	var b Builder
+	b.AddASN1BooleanWithTag(true, asn1.Tag(31).ContextSpecific())
+	_, firstErr := b.Bytes()
+	b.AddASN1BooleanWithTag(true, tag.Constructed())
+	if _, err := b.Bytes(); err != firstErr {
+		t.Errorf("later write changed the builder error from %v to %v", firstErr, err)
+	}
+}
+
+func TestReadASN1BooleanWithTag(t *testing.T) {
+	tag := asn1.Tag(1).ContextSpecific()
+	for _, test := range []struct {
+		name string
+		in   String
+		ok   bool
+		want bool
+	}{
+		{"true", String{0x81, 0x01, 0xff}, true, true},
+		{"false", String{0x81, 0x01, 0x00}, true, false},
+		{"wrong tag", String{0x01, 0x01, 0xff}, false, false},
+		{"no input", nil, false, false},
+		{"empty payload", String{0x81, 0x00}, false, false},
+		{"long payload", String{0x81, 0x02, 0x00, 0xff}, false, false},
+		{"noncanonical true", String{0x81, 0x01, 0x01}, false, false},
+		{"noncanonical length", String{0x81, 0x81, 0x01, 0xff}, false, false},
+		{"truncated", String{0x81, 0x01}, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			in := test.in
+			out := !test.want
+			if ok := in.ReadASN1BooleanWithTag(&out, tag); ok != test.ok {
+				t.Fatalf("ReadASN1BooleanWithTag() = %t, want %t", ok, test.ok)
+			}
+			if test.ok && (out != test.want || !in.Empty()) {
+				t.Errorf("out = %t, remaining = %x; want %t and no remaining input", out, in, test.want)
+			}
+			if !test.ok && out != !test.want {
+				t.Error("failed read modified output")
+			}
+		})
+	}
+
+	in := String{0xa1, 0x01, 0xff}
+	var out bool
+	if in.ReadASN1BooleanWithTag(&out, tag.Constructed()) {
+		t.Error("ReadASN1BooleanWithTag allowed a constructed BOOLEAN")
+	}
+}
+
+func TestReadOptionalASN1BooleanWithTag(t *testing.T) {
+	tag := asn1.Tag(1).ContextSpecific()
+	for _, test := range []struct {
+		name string
+		in   String
+		ok   bool
+		want bool
+		rest String
+	}{
+		{"absent", nil, true, true, nil},
+		{"next field", String{0x82, 0x01, 0xff}, true, true, String{0x82, 0x01, 0xff}},
+		{"present false", String{0x81, 0x01, 0, 0x82, 0x01, 0xff}, true, false, String{0x82, 0x01, 0xff}},
+		{"malformed", String{0x81, 0x01, 0x01}, false, false, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			in := test.in
+			var out bool
+			if ok := in.ReadOptionalASN1BooleanWithTag(&out, tag, true); ok != test.ok {
+				t.Fatalf("ReadOptionalASN1BooleanWithTag() = %t, want %t", ok, test.ok)
+			}
+			if out != test.want || test.ok && !bytes.Equal(in, test.rest) {
+				t.Errorf("out = %t, remaining = %x; want %t, remaining = %x after a successful read", out, in, test.want, test.rest)
+			}
+		})
+	}
+
+	var in String
+	var out bool
+	if in.ReadOptionalASN1BooleanWithTag(&out, tag.Constructed(), true) || out {
+		t.Error("ReadOptionalASN1BooleanWithTag allowed a constructed tag on empty input")
+	}
+}
