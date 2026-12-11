@@ -733,6 +733,34 @@ func TestMarshalPrivateKey(t *testing.T) {
 	}
 }
 
+func TestParseOpenSSHECDSAScalarRange(t *testing.T) {
+	for _, name := range []string{"p256-openssh-format", "p384-openssh-format", "p521-openssh-format"} {
+		t.Run(name, func(t *testing.T) {
+			good := testPrivateKeys[name].(*ecdsa.PrivateKey)
+			n := good.Curve.Params().N
+
+			for _, tc := range []struct {
+				name string
+				d    *big.Int
+			}{
+				{"negative", new(big.Int).Neg(good.D)},
+				{"zero", new(big.Int)},
+				{"order", new(big.Int).Set(n)},
+				{"above order", new(big.Int).Add(good.D, n)},
+			} {
+				bad := &ecdsa.PrivateKey{PublicKey: good.PublicKey, D: tc.d}
+				block, err := MarshalPrivateKey(bad, "")
+				if err != nil {
+					t.Fatalf("%s: MarshalPrivateKey: %v", tc.name, err)
+				}
+				if _, err := ParseRawPrivateKey(pem.EncodeToMemory(block)); err == nil {
+					t.Errorf("%s: ParseRawPrivateKey accepted an ECDSA key with D = %v", tc.name, tc.d)
+				}
+			}
+		})
+	}
+}
+
 func TestMarshalPrivateKeyWithPassphrase(t *testing.T) {
 	tests := []struct {
 		name string
