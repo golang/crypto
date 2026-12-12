@@ -182,7 +182,7 @@ type Manager struct {
 	// ACME server's directory response.
 	//
 	// See RFC: https://datatracker.ietf.org/doc/draft-aaron-acme-profiles/
-	Profile string
+	Profile acme.ProfileName
 
 	clientMu sync.Mutex
 	client   *acme.Client // initialized by acmeClient method
@@ -700,7 +700,7 @@ func (m *Manager) verifyRFC(ctx context.Context, client *acme.Client, domain str
 	// it will most likely not work on another order's authorization either.
 	challengeTypes := m.supportedChallengeTypes()
 	nextTyp := 0 // challengeTypes index
-	authOpts := []acme.OrderOption{acme.WithOrderProfile(m.Profile)}
+	authOpts := []acme.OrderOption{acme.WithOrderIssuanceProfile(m.Profile)}
 AuthorizeOrderLoop:
 	for {
 		var ids []acme.AuthzID
