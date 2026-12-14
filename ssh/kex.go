@@ -99,16 +99,36 @@ func (group *dhGroup) diffieHellman(theirPublic, myPrivate *big.Int) (*big.Int, 
 	return new(big.Int).Exp(theirPublic, myPrivate, group.p), nil
 }
 
-func (group *dhGroup) Client(c packetConn, randSource io.Reader, magics *handshakeMagics) (*kexResult, error) {
-	var x *big.Int
+// dhPrivateExponentBits is the size of the Diffie-Hellman private exponents.
+// It gives 256 bits of security against the Pollard lambda attack, more than
+// any of the supported groups, see RFC 7919, Section 5.2 and NIST SP 800-56A
+// Rev. 3, Section 5.6.1.1.1.
+const dhPrivateExponentBits = 512
+
+var dhPrivateExponentMax = new(big.Int).Lsh(bigOne, dhPrivateExponentBits)
+
+// dhPrivateExponent returns a random private exponent in [1, 2^512) for the
+// group with modulus p.
+func dhPrivateExponent(randSource io.Reader, p *big.Int) (*big.Int, error) {
+	limit := dhPrivateExponentMax
+	if p.BitLen() <= dhPrivateExponentBits {
+		limit = new(big.Int).Sub(p, bigOne)
+	}
 	for {
-		var err error
-		if x, err = rand.Int(randSource, group.pMinus1); err != nil {
+		x, err := rand.Int(randSource, limit)
+		if err != nil {
 			return nil, err
 		}
 		if x.Sign() > 0 {
-			break
+			return x, nil
 		}
+	}
+}
+
+func (group *dhGroup) Client(c packetConn, randSource io.Reader, magics *handshakeMagics) (*kexResult, error) {
+	x, err := dhPrivateExponent(randSource, group.p)
+	if err != nil {
+		return nil, err
 	}
 
 	X := new(big.Int).Exp(group.g, x, group.p)
@@ -162,14 +182,9 @@ func (group *dhGroup) Server(c packetConn, randSource io.Reader, magics *handsha
 		return
 	}
 
-	var y *big.Int
-	for {
-		if y, err = rand.Int(randSource, group.pMinus1); err != nil {
-			return
-		}
-		if y.Sign() > 0 {
-			break
-		}
+	y, err := dhPrivateExponent(randSource, group.p)
+	if err != nil {
+		return nil, err
 	}
 
 	Y := new(big.Int).Exp(group.g, y, group.p)
@@ -637,8 +652,7 @@ func (gex *dhGEXSHA) Client(c packetConn, randSource io.Reader, magics *handshak
 	}
 
 	// Send GexInit
-	pHalf := new(big.Int).Rsh(msg.P, 1)
-	x, err := rand.Int(randSource, pHalf)
+	x, err := dhPrivateExponent(randSource, msg.P)
 	if err != nil {
 		return nil, err
 	}
@@ -743,9 +757,7 @@ func (gex *dhGEXSHA) Server(c packetConn, randSource io.Reader, magics *handshak
 		return
 	}
 
-	pHalf := new(big.Int).Rsh(p, 1)
-
-	y, err := rand.Int(randSource, pHalf)
+	y, err := dhPrivateExponent(randSource, p)
 	if err != nil {
 		return
 	}
