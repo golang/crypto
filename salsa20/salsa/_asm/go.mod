@@ -1,6 +1,6 @@
 module salsa20/salsa/_asm
 
-go 1.23
+go 1.25.0
 
 require (
 	github.com/mmcloughlin/avo v0.6.0
@@ -8,7 +8,7 @@ require (
 )
 
 require (
-	golang.org/x/mod v0.20.0 // indirect
-	golang.org/x/sync v0.8.0 // indirect
-	golang.org/x/tools v0.24.0 // indirect
+	golang.org/x/mod v0.38.0 // indirect
+	golang.org/x/sync v0.22.0 // indirect
+	golang.org/x/tools v0.48.0 // indirect
 )
