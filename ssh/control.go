@@ -101,7 +101,11 @@ func (p *controlProxyTransport) readPacket() ([]byte, error) {
 	if buf[0] != 0 {
 		return nil, errors.New("ssh: unexpected non-zero padding in control message")
 	}
-	return buf[1:], nil
+	buf = buf[1:]
+	if len(buf) == 0 {
+		return nil, errors.New("ssh: zero length control message")
+	}
+	return buf, nil
 }
 
 func (p *controlProxyTransport) getAlgorithms() NegotiatedAlgorithms {

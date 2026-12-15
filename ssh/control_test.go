@@ -193,7 +193,17 @@ func TestControlClientTransport(t *testing.T) {
 		{
 			name:        "short response",
 			resp:        []byte{0x00, 0x00, 0x00, 0x00},
-			expectedErr: "EOF",
+			expectedErr: "EOF reading padding length",
+		},
+		{
+			name:        "non-zero padding",
+			resp:        []byte{0x00, 0x00, 0x00, 0x03, 0x01, 0x51, 0x00},
+			expectedErr: "non-zero padding",
+		},
+		{
+			name:        "zero length payload",
+			resp:        []byte{0x00, 0x00, 0x00, 0x01, 0x00},
+			expectedErr: "zero length control message",
 		},
 		{
 			name:        "response with payload",
@@ -230,7 +240,7 @@ func TestControlClientTransport(t *testing.T) {
 				defer close(done)
 				status, payload, err := client.SendRequest("hello", true, nil)
 				if err != nil {
-					done <- response{err: err}
+					done <- response{err: client.Wait()}
 					return
 				}
 				done <- response{
