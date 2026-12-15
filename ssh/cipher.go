@@ -136,6 +136,10 @@ func init() {
 // and number of padding bytes.
 const prefixLen = 5
 
+// minPaddingLength is the minimum number of bytes of padding in a packet, see
+// RFC 4253, Section 6.
+const minPaddingLength = 4
+
 // streamPacketCipher is a packetCipher using a stream cipher.
 type streamPacketCipher struct {
 	mac    hash.Hash
@@ -156,32 +160,28 @@ func (s *streamPacketCipher) readCipherPacket(seqNum uint32, r io.Reader) ([]byt
 		return nil, err
 	}
 
-	var encryptedPaddingLength [1]byte
-	if s.mac != nil && s.etm {
-		copy(encryptedPaddingLength[:], s.prefix[4:5])
-		s.cipher.XORKeyStream(s.prefix[4:5], s.prefix[4:5])
-	} else {
+	etm := s.mac != nil && s.etm
+	if !etm {
 		s.cipher.XORKeyStream(s.prefix[:], s.prefix[:])
 	}
 
 	length := binary.BigEndian.Uint32(s.prefix[0:4])
-	paddingLength := uint32(s.prefix[4])
 
 	var macSize uint32
 	if s.mac != nil {
 		s.mac.Reset()
 		binary.BigEndian.PutUint32(s.seqNumBytes[:], seqNum)
 		s.mac.Write(s.seqNumBytes[:])
-		if s.etm {
-			s.mac.Write(s.prefix[:4])
-			s.mac.Write(encryptedPaddingLength[:])
-		} else {
-			s.mac.Write(s.prefix[:])
-		}
+		s.mac.Write(s.prefix[:])
 		macSize = uint32(s.mac.Size())
 	}
 
-	if length <= paddingLength+1 {
+	// Like OpenSSH, only check the packet length before the MAC is verified.
+	// The padding length is encrypted, so acting on it before the packet has
+	// been authenticated would leak it: whether a packet whose length field
+	// was changed is rejected for being too small or for its MAC would depend
+	// on the padding length.
+	if length < 1+minPaddingLength {
 		return nil, errors.New("ssh: invalid packet length, packet too small")
 	}
 
@@ -203,20 +203,31 @@ func (s *streamPacketCipher) readCipherPacket(seqNum uint32, r io.Reader) ([]byt
 	mac := s.packetData[length-1:]
 	data := s.packetData[:length-1]
 
-	if s.mac != nil && s.etm {
+	if etm {
+		// The MAC covers the ciphertext, so verify it before decrypting.
 		s.mac.Write(data)
-	}
-
-	s.cipher.XORKeyStream(data, data)
-
-	if s.mac != nil {
-		if !s.etm {
+	} else {
+		s.cipher.XORKeyStream(data, data)
+		if s.mac != nil {
 			s.mac.Write(data)
 		}
+	}
+
+	if s.mac != nil {
 		s.macResult = s.mac.Sum(s.macResult[:0])
 		if subtle.ConstantTimeCompare(s.macResult, mac) != 1 {
 			return nil, errors.New("ssh: MAC failure")
 		}
+	}
+
+	if etm {
+		s.cipher.XORKeyStream(s.prefix[4:5], s.prefix[4:5])
+		s.cipher.XORKeyStream(data, data)
+	}
+
+	paddingLength := uint32(s.prefix[4])
+	if paddingLength < minPaddingLength || length <= paddingLength+1 {
+		return nil, errors.New("ssh: invalid packet length, packet too small")
 	}
 
 	return s.packetData[:length-paddingLength-1], nil
@@ -560,11 +571,11 @@ func (c *cbcCipher) readCipherPacketLeaky(seqNum uint32, r io.Reader) ([]byte, e
 	var length uint32
 	if c.etm {
 		// For EtM MACs the MAC is computed over the cleartext packet length
-		// followed by the ciphertext, so it is updated before decrypting.
+		// followed by the ciphertext; defer decryption until MAC verification
+		// succeeds.
 		length = binary.BigEndian.Uint32(firstBlock[:encStart])
 		c.mac.Write(firstBlock[:encStart])
 		c.mac.Write(firstBlock[encStart:])
-		c.decrypter.CryptBlocks(firstBlock[encStart:], firstBlock[encStart:])
 	} else {
 		c.decrypter.CryptBlocks(firstBlock, firstBlock)
 		length = binary.BigEndian.Uint32(firstBlock[:4])
@@ -581,16 +592,6 @@ func (c *cbcCipher) readCipherPacketLeaky(seqNum uint32, r io.Reader) ([]byte, e
 	}
 	if encLength%effectiveBlockSize != 0 {
 		return nil, cbcError("ssh: invalid packet length multiple")
-	}
-
-	// The padding length is part of the encrypted data. For EtM MACs it is not
-	// acted upon before the MAC is verified, otherwise the CBC padding would
-	// still be usable as an oracle, which is what EtM prevents.
-	paddingLength := uint32(firstBlock[4])
-	if !c.etm {
-		if paddingLength < cbcMinPaddingSize || length <= paddingLength+1 {
-			return nil, cbcError("ssh: invalid packet length")
-		}
 	}
 
 	// Positions within the c.packetData buffer: the MAC follows the encrypted
@@ -619,10 +620,8 @@ func (c *cbcCipher) readCipherPacketLeaky(seqNum uint32, r io.Reader) ([]byte, e
 	remainingCrypted := c.packetData[firstBlockLength:macStart]
 	if c.etm {
 		c.mac.Write(remainingCrypted)
-	}
-	c.decrypter.CryptBlocks(remainingCrypted, remainingCrypted)
-
-	if !c.etm {
+	} else {
+		c.decrypter.CryptBlocks(remainingCrypted, remainingCrypted)
 		c.mac.Write(c.packetData[:macStart])
 	}
 	c.macResult = c.mac.Sum(c.macResult[:0])
@@ -631,9 +630,15 @@ func (c *cbcCipher) readCipherPacketLeaky(seqNum uint32, r io.Reader) ([]byte, e
 	}
 
 	if c.etm {
-		if paddingLength < cbcMinPaddingSize || length <= paddingLength+1 {
-			return nil, cbcError("ssh: invalid packet length")
-		}
+		c.decrypter.CryptBlocks(c.packetData[encStart:macStart], c.packetData[encStart:macStart])
+	}
+
+	// The padding length is part of the encrypted data. Like OpenSSH, only
+	// act on it once the MAC has been verified, otherwise it would be usable
+	// as an oracle.
+	paddingLength := uint32(c.packetData[4])
+	if paddingLength < cbcMinPaddingSize || length <= paddingLength+1 {
+		return nil, cbcError("ssh: invalid packet length")
 	}
 
 	return c.packetData[prefixLen : macStart-paddingLength], nil
