@@ -145,6 +145,15 @@ func minPayloadSize(limit uint32, length int) uint32 {
 	return uint32(length)
 }
 
+// peerMaxPayload returns the largest data payload to send in one channel
+// data packet to a peer that accepts packets of up to maxPacketSize bytes.
+// RFC 4254, section 5.2 also requires the packet to fit what our transport
+// layer sends, so leave room for the 13 byte header of an extended data
+// packet within maxPacket.
+func peerMaxPayload(maxPacketSize uint32) uint32 {
+	return min(maxPacketSize, maxPacket-13)
+}
+
 type channelDirection uint8
 
 const (
@@ -488,7 +497,7 @@ func (ch *channel) handlePacket(packet []byte) error {
 			return fmt.Errorf("ssh: invalid MaxPacketSize %d from peer", msg.MaxPacketSize)
 		}
 		ch.remoteId = msg.MyID
-		ch.maxRemotePayload = msg.MaxPacketSize
+		ch.maxRemotePayload = peerMaxPayload(msg.MaxPacketSize)
 		ch.remoteWin.add(msg.MyWindow)
 		ch.msg <- msg
 	case *windowAdjustMsg:
