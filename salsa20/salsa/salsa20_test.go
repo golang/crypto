@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build (amd64 || loong64) && !purego && gc
+//go:build (amd64 || arm64 || loong64) && !purego && gc
 
 package salsa
 
@@ -16,9 +16,11 @@ func TestCounterOverflow(t *testing.T) {
 	key := &[32]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5,
 		6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2}
 	for n, counter := range []*[16]byte{
-		&[16]byte{0, 1, 2, 3, 4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0},             // zero counter
-		&[16]byte{0, 1, 2, 3, 4, 5, 6, 7, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff}, // counter about to overflow 32 bits
-		&[16]byte{0, 1, 2, 3, 4, 5, 6, 7, 1, 2, 3, 4, 0xff, 0xff, 0xff, 0xff}, // counter above 32 bits
+		&[16]byte{0, 1, 2, 3, 4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0},                         // zero counter
+		&[16]byte{0, 1, 2, 3, 4, 5, 6, 7, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff},             // counter about to overflow 32 bits
+		&[16]byte{0, 1, 2, 3, 4, 5, 6, 7, 1, 2, 3, 4, 0xff, 0xff, 0xff, 0xff},             // counter above 32 bits
+		&[16]byte{0, 1, 2, 3, 4, 5, 6, 7, 0xfe, 0xff, 0xff, 0xff, 0, 0, 0, 0},             // low word carries within a group of blocks
+		&[16]byte{0, 1, 2, 3, 4, 5, 6, 7, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, // 64-bit counter wraps
 	} {
 		out := make([]byte, 4096)
 		XORKeyStream(out, in, counter, key)
@@ -61,6 +63,25 @@ func TestUnalignedLengths(t *testing.T) {
 		genericXORKeyStream(outGeneric, in, counter, key)
 		if !bytes.Equal(out, outGeneric) {
 			t.Errorf("n=%d: assembly and go implementations disagree", n)
+		}
+	}
+}
+
+// TestInPlace verifies that out and in may be the same slice, as
+// XORKeyStream allows.
+func TestInPlace(t *testing.T) {
+	key := &[32]byte{9, 8, 7, 6, 5, 4, 3, 2, 1}
+	counter := &[16]byte{1, 2, 3, 4, 5, 6, 7, 8, 0xfe, 0xff, 0xff, 0xff}
+	for _, n := range []int{64, 256, 300, 1024, 1500, 65535} {
+		buf := make([]byte, n)
+		for i := range buf {
+			buf[i] = byte(i * 7)
+		}
+		want := make([]byte, n)
+		genericXORKeyStream(want, buf, counter, key)
+		XORKeyStream(buf, buf, counter, key)
+		if !bytes.Equal(buf, want) {
+			t.Errorf("n=%d: in-place result differs from the go implementation", n)
 		}
 	}
 }
