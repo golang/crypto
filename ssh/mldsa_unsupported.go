@@ -62,8 +62,8 @@ type CompositePublicKey struct {
 }
 
 // GenerateCompositeKey generates a new private key for the composite
-// algorithm algo, drawing random bytes from a secure source. The only
-// supported algorithm is [KeyAlgoMLDSA44Ed25519].
+// algorithm algo, drawing random bytes from a secure source. The supported
+// algorithms are [KeyAlgoMLDSA44Ed25519] and [KeyAlgoMLDSA87P384].
 //
 // It returns an error wrapping [errors.ErrUnsupported] if algo is not a
 // supported composite algorithm, before Go 1.27, or when using the FIPS 140-3
@@ -75,8 +75,10 @@ func GenerateCompositeKey(algo string) (*CompositePrivateKey, error) {
 // NewCompositePrivateKey decodes a private key of the composite algorithm
 // algo from its composite raw private key, defined in [SSH-COMPOSITE-SIGS],
 // Section 4.1. For [KeyAlgoMLDSA44Ed25519], that is the 32-byte ML-DSA-44
-// seed followed by the 32-byte Ed25519 seed. The component private keys must
-// not be reused in a standalone key or in another composite key.
+// seed followed by the 32-byte Ed25519 seed. For [KeyAlgoMLDSA87P384], that
+// is the 32-byte ML-DSA-87 seed followed by the ECDSA P-384 private key as
+// an mpint. The component private keys must not be reused in a standalone
+// key or in another composite key.
 //
 // It returns an error wrapping [errors.ErrUnsupported] if algo is not a
 // supported composite algorithm, before Go 1.27, or when using the FIPS 140-3
@@ -110,9 +112,10 @@ func (k *CompositePrivateKey) Equal(x crypto.PrivateKey) bool {
 // Sign returns the composite signature of message with an empty context,
 // defined in [SSH-COMPOSITE-SIGS], Section 4.2.2, not encoded in the SSH
 // signature format. For [KeyAlgoMLDSA44Ed25519], that is the 2420-byte
-// ML-DSA-44 signature followed by the 64-byte Ed25519 signature. The message
-// is signed directly and must not be pre-hashed: opts.HashFunc must return
-// zero. rand is ignored.
+// ML-DSA-44 signature followed by the 64-byte Ed25519 signature. For
+// [KeyAlgoMLDSA87P384], that is the 4627-byte ML-DSA-87 signature followed by
+// the ECDSA r and s as mpints. The message is signed directly and must not be
+// pre-hashed: opts.HashFunc must return zero. rand is ignored.
 func (k *CompositePrivateKey) Sign(rand io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
 	return nil, errMLDSAUnsupported
 }
