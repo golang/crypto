@@ -745,7 +745,7 @@ openAVX2InternalLoop:
 openAVX2MainLoopDone:
 	// Handle the various tail sizes efficiently
 	TESTQ BX, BX
-	JE    openSSEFinalize
+	JE    openAVX2TailDone
 	CMPQ  BX, $0x80
 	JBE   openAVX2Tail128
 	CMPQ  BX, $0x00000100

@@ -266,3 +266,28 @@ func ExampleNewX() {
 
 	// Output: Gophers, gophers, gophers everywhere!
 }
+
+// TestOpenAfterFullBlocks checks plaintext lengths of 64 + 512*k bytes, which
+// end the amd64 AVX2 open loop without a tail (go.dev/issue/83883).
+func TestOpenAfterFullBlocks(t *testing.T) {
+	key := make([]byte, KeySize)
+	nonce := make([]byte, NonceSize)
+	aead, err := New(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{576, 1088, 1600, 2112} {
+		plaintext := make([]byte, n)
+		for i := range plaintext {
+			plaintext[i] = byte(i)
+		}
+		ct := aead.Seal(nil, nonce, plaintext, nil)
+		got, err := aead.Open(nil, nonce, ct, nil)
+		if err != nil {
+			t.Fatalf("len %d: Open: %v", n, err)
+		}
+		if !bytes.Equal(got, plaintext) {
+			t.Errorf("len %d: Open(Seal(plaintext)) != plaintext", n)
+		}
+	}
+}
