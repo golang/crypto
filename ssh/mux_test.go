@@ -1786,3 +1786,92 @@ closed:
 		t.Fatal("SendRequest spinloop on closed globalResponses")
 	}
 }
+
+// Issue golang/go#84095: a peer may advertise a MaxPacketSize larger than
+// the transport allows, but channel data packets must still fit in
+// maxPacket.
+func TestMuxClampsPeerMaxPacketSize(t *testing.T) {
+	const peerMax = 1 << 31
+	const size = 1 << 20
+
+	readData := func(t *testing.T, conn packetConn) {
+		t.Helper()
+		got := 0
+		for got < size {
+			p, err := conn.readPacket()
+			if err != nil {
+				t.Fatalf("readPacket: %v", err)
+			}
+			if p[0] != msgChannelData {
+				continue
+			}
+			if len(p) > maxPacket {
+				t.Fatalf("got a %d byte channel data packet; want at most %d", len(p), maxPacket)
+			}
+			got += len(p) - 9
+		}
+	}
+
+	t.Run("inbound", func(t *testing.T) {
+		a, b := memPipe()
+		m := newMux(a)
+		defer m.Close()
+		defer b.Close()
+
+		open := channelOpenMsg{ChanType: "chan", PeersID: 7, PeersWindow: 1 << 30, MaxPacketSize: peerMax}
+		if err := b.writePacket(Marshal(&open)); err != nil {
+			t.Fatal(err)
+		}
+		nc := <-m.incomingChannels
+		ch, _, err := nc.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		errc := make(chan error, 1)
+		go func() {
+			_, err := ch.Write(make([]byte, size))
+			errc <- err
+		}()
+		readData(t, b)
+		if err := <-errc; err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	})
+
+	t.Run("outbound", func(t *testing.T) {
+		a, b := memPipe()
+		m := newMux(a)
+		defer m.Close()
+		defer b.Close()
+
+		go func() {
+			p, err := b.readPacket()
+			if err != nil {
+				t.Errorf("readPacket: %v", err)
+				return
+			}
+			var open channelOpenMsg
+			if err := Unmarshal(p, &open); err != nil {
+				t.Errorf("Unmarshal: %v", err)
+				return
+			}
+			confirm := channelOpenConfirmMsg{PeersID: open.PeersID, MyID: 7, MyWindow: 1 << 30, MaxPacketSize: peerMax}
+			if err := b.writePacket(Marshal(&confirm)); err != nil {
+				t.Errorf("writePacket: %v", err)
+			}
+		}()
+		ch, _, err := m.OpenChannel("chan", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		errc := make(chan error, 1)
+		go func() {
+			_, err := ch.Write(make([]byte, size))
+			errc <- err
+		}()
+		readData(t, b)
+		if err := <-errc; err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	})
+}

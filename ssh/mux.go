@@ -345,7 +345,7 @@ func (m *mux) handleChannelOpen(packet []byte) error {
 
 	c := m.newChannel(msg.ChanType, channelInbound, msg.TypeSpecificData)
 	c.remoteId = msg.PeersID
-	c.maxRemotePayload = msg.MaxPacketSize
+	c.maxRemotePayload = peerMaxPayload(msg.MaxPacketSize)
 	c.remoteWin.add(msg.PeersWindow)
 	m.incomingChannels <- c
 	return nil
