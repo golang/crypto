@@ -103,6 +103,66 @@ func TestHostAuthority(t *testing.T) {
 	}
 }
 
+// An @cert-authority line authorizes a key to sign host certificates. It must
+// not be treated as a plain host key for the hosts its pattern matches.
+func TestCertAuthorityLineIsNotHostKey(t *testing.T) {
+	db := testDB(t, "@cert-authority *.example.com "+edKeyStr)
+
+	// Neither the CA key nor any other plain host key is known for a host
+	// matched only by the @cert-authority line: both are unknown, not a
+	// mismatch.
+	want := &KeyError{}
+	if got := db.check("server.example.com:22", testAddr, edKey); !reflect.DeepEqual(got, want) {
+		t.Errorf("CA key as plain host key: got %v, want %v", got, want)
+	}
+	if got := db.check("server.example.com:22", testAddr, alternateEdKey); !reflect.DeepEqual(got, want) {
+		t.Errorf("other plain host key: got %v, want %v", got, want)
+	}
+}
+
+// A @cert-authority line and a plain line for the same host: only the plain
+// line holds a host key, and only the @cert-authority line holds a CA key.
+func TestCertAuthorityAndHostKeyLines(t *testing.T) {
+	str := fmt.Sprintf("@cert-authority server.org %s\nserver.org %s", edKeyStr, alternateEdKeyStr)
+	db := testDB(t, str)
+
+	if err := db.check("server.org:22", testAddr, alternateEdKey); err != nil {
+		t.Errorf("plain host key: got error %v, want none", err)
+	}
+
+	// The CA key, or any other key, presented as a plain host key is a
+	// mismatch, and KeyError.Want lists only the plain line.
+	want := KnownKey{
+		Key:      alternateEdKey,
+		Filename: "testdb",
+		Line:     2,
+	}
+	for _, c := range []struct {
+		desc string
+		key  ssh.PublicKey
+	}{
+		{"CA key", edKey},
+		{"other key", ecKey},
+	} {
+		if err := db.check("server.org:22", testAddr, c.key); err == nil {
+			t.Errorf("%s as plain host key: succeeded, want KeyError", c.desc)
+		} else if ke, ok := err.(*KeyError); !ok {
+			t.Errorf("%s as plain host key: got %T, want *KeyError", c.desc, err)
+		} else if len(ke.Want) != 1 {
+			t.Errorf("%s as plain host key: got %d entries in KeyError.Want, want 1", c.desc, len(ke.Want))
+		} else if !reflect.DeepEqual(ke.Want[0], want) {
+			t.Errorf("%s as plain host key: got KeyError.Want line %d, want line %d", c.desc, ke.Want[0].Line, want.Line)
+		}
+	}
+
+	if !db.IsHostAuthority(edKey, "server.org:22") {
+		t.Errorf("IsHostAuthority(CA key) = false, want true")
+	}
+	if db.IsHostAuthority(alternateEdKey, "server.org:22") {
+		t.Errorf("IsHostAuthority(plain host key) = true, want false")
+	}
+}
+
 func TestBracket(t *testing.T) {
 	db := testDB(t, `[git.eclipse.org]:29418,[198.41.30.196]:29418 `+edKeyStr)
 
