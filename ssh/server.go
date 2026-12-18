@@ -382,6 +382,10 @@ func NewServerConn(c net.Conn, config *ServerConfig) (*ServerConn, <-chan NewCha
 	}
 	perms, err := s.serverHandshake(&fullConf)
 	if err != nil {
+		if s.transport != nil {
+			// Stops the transport's goroutines as well.
+			s.transport.Close()
+		}
 		c.Close()
 		return nil, nil, nil, err
 	}

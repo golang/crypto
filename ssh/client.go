@@ -95,6 +95,10 @@ func NewClientConn(c net.Conn, addr string, config *ClientConfig) (Conn, <-chan 
 	}
 
 	if err := conn.clientHandshake(addr, &fullConf); err != nil {
+		if conn.transport != nil {
+			// Stops the transport's goroutines as well.
+			conn.transport.Close()
+		}
 		c.Close()
 		return nil, nil, nil, fmt.Errorf("ssh: handshake failed: %w", err)
 	}
