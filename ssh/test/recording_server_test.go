@@ -252,8 +252,6 @@ func TestServerKeyExchanges(t *testing.T) {
 			keyExchanges = append(keyExchanges, kex)
 		}
 	}
-	// Add diffie-hellman-group16-sha512 as it is not enabled by default.
-	keyExchanges = append(keyExchanges, "diffie-hellman-group16-sha512")
 
 	for _, kex := range keyExchanges {
 		c := recordingsServerConfig()

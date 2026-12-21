@@ -87,10 +87,10 @@ var (
 		KeyExchangeMLKEM768X25519,
 		KeyExchangeECDHP384,
 		KeyExchangeECDHP521,
+		KeyExchangeDH16SHA512,
 		KeyExchangeCurve25519,
 		KeyExchangeECDHP256,
 		KeyExchangeDH14SHA256,
-		KeyExchangeDH16SHA512,
 		KeyExchangeDHGEXSHA256,
 	}
 	// defaultKexAlgos specifies the default preference for key-exchange
@@ -99,6 +99,7 @@ var (
 		KeyExchangeMLKEM768X25519,
 		KeyExchangeECDHP384,
 		KeyExchangeECDHP521,
+		KeyExchangeDH16SHA512,
 		KeyExchangeCurve25519,
 		KeyExchangeECDHP256,
 		KeyExchangeDH14SHA256,
