@@ -192,8 +192,8 @@ func TestKeyFormatAlgorithms(t *testing.T) {
 			t.Errorf("got empty key format for algorithm %q", algo)
 		}
 		// WebAuthn signatures are only verified, never produced, so the
-		// algorithm is intentionally absent from algorithmsForKeyFormat.
-		if algo == SigAlgoWebAuthnSKECDSA256 {
+		// algorithms are intentionally absent from algorithmsForKeyFormat.
+		if isWebAuthnAlgo(algo) {
 			continue
 		}
 		if !slices.Contains(algorithmsForKeyFormat(keyFormat), algo) {

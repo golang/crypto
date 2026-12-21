@@ -177,12 +177,9 @@ func signSKCert(t *testing.T, cert *Certificate, caKey *ecdsa.PrivateKey, caApp 
 		t.Fatal(err)
 	}
 
-	h := sha256.New()
-	h.Write([]byte(caApp))
-	appDigest := h.Sum(nil)
-	h.Reset()
-	h.Write(cert.bytesForSigning())
-	dataDigest := h.Sum(nil)
+	params := skECDSATestParams(caKey.Curve)
+	appDigest := sha256.Sum256([]byte(caApp))
+	dataDigest := sha256.Sum256(cert.bytesForSigning())
 
 	var counter uint32 = 1
 	blob := struct {
@@ -190,8 +187,8 @@ func signSKCert(t *testing.T, cert *Certificate, caKey *ecdsa.PrivateKey, caApp 
 		Flags             byte
 		Counter           uint32
 		MessageDigest     []byte `ssh:"rest"`
-	}{appDigest, flags, counter, dataDigest}
-	h.Reset()
+	}{appDigest[:], flags, counter, dataDigest[:]}
+	h := params.hash.New()
 	h.Write(Marshal(blob))
 	digest := h.Sum(nil)
 
@@ -200,7 +197,7 @@ func signSKCert(t *testing.T, cert *Certificate, caKey *ecdsa.PrivateKey, caApp 
 		t.Fatal(err)
 	}
 	cert.Signature = &Signature{
-		Format: KeyAlgoSKECDSA256,
+		Format: params.skFormat,
 		Blob:   Marshal(struct{ R, S *big.Int }{r, s}),
 		Rest: Marshal(struct {
 			Flags   byte
@@ -217,7 +214,15 @@ func signSKCert(t *testing.T, cert *Certificate, caKey *ecdsa.PrivateKey, caApp 
 // passes detailsp==NULL to sshkey_verify). Without this, certs issued
 // by non-interactive SK CAs would fail to verify.
 func TestCheckCertSKAuthorityNoUPRequired(t *testing.T) {
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	for _, curve := range skECDSATestCurves {
+		t.Run(curve.Params().Name, func(t *testing.T) {
+			testCheckCertSKAuthorityNoUPRequired(t, curve)
+		})
+	}
+}
+
+func testCheckCertSKAuthorityNoUPRequired(t *testing.T, curve elliptic.Curve) {
+	caKey, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

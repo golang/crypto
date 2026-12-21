@@ -50,7 +50,8 @@ type Permissions struct {
 	//
 	// The one extension acted upon by this library is "no-touch-required",
 	// which applies only to security-key public keys
-	// (sk-ecdsa-sha2-nistp256@openssh.com and sk-ssh-ed25519@openssh.com).
+	// (sk-ecdsa-sha2-nistp256@openssh.com, sk-ecdsa-sha2-nistp384@openssh.com
+	// and sk-ssh-ed25519@openssh.com).
 	// When present, it waives the default requirement that SK signatures
 	// assert user presence (i.e. a physical touch of the authenticator)
 	// during signature verification.
@@ -570,17 +571,20 @@ func isAlgoCompatible(algo, sigFormat string) bool {
 	//
 	// With gpg-agent < 2.2.6 the algorithm can be rsa-sha2-256 or rsa-sha2-512
 	// for signature format ssh-rsa.
-	//
+	if isRSA(algo) && isRSA(sigFormat) {
+		return true
+	}
 	// Similarly, the signature format can be
 	// webauthn-sk-ecdsa-sha2-nistp256@openssh.com for the algorithm
-	// sk-ecdsa-sha2-nistp256@openssh.com (or its certificate form), and vice
-	// versa.
+	// sk-ecdsa-sha2-nistp256@openssh.com, and vice versa, and likewise for
+	// their certificate forms and for nistp384.
 	//
-	// All these cases are covered by requiring that the algorithm and the
-	// signature format, ignoring certificate types, correspond to the same key
-	// format.
+	// Otherwise the underlying algorithm must match the signature format.
+	// Both cases are covered by requiring that they correspond to the same
+	// key format. The signature format is not stripped of its certificate
+	// type: a certificate algorithm is not a signature format.
 	keyFormat := keyFormatForAlgorithm(underlyingAlgo(algo))
-	return keyFormat != "" && keyFormat == keyFormatForAlgorithm(underlyingAlgo(sigFormat))
+	return keyFormat != "" && keyFormat == keyFormatForAlgorithm(sigFormat)
 }
 
 // ServerAuthError represents server authentication errors and is

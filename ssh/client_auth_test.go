@@ -1969,6 +1969,56 @@ func TestCompatibleAlgoAndSignatures(t *testing.T) {
 			true,
 		},
 		{
+			KeyAlgoSKECDSA384,
+			KeyAlgoSKECDSA384,
+			true,
+		},
+		{
+			KeyAlgoSKECDSA384,
+			SigAlgoWebAuthnSKECDSA384,
+			true,
+		},
+		{
+			SigAlgoWebAuthnSKECDSA384,
+			KeyAlgoSKECDSA384,
+			true,
+		},
+		{
+			CertAlgoSKECDSA384v01,
+			KeyAlgoSKECDSA384,
+			true,
+		},
+		{
+			CertAlgoSKECDSA384v01,
+			SigAlgoWebAuthnSKECDSA384,
+			true,
+		},
+		{
+			KeyAlgoSKECDSA256,
+			KeyAlgoSKECDSA384,
+			false,
+		},
+		{
+			KeyAlgoSKECDSA256,
+			SigAlgoWebAuthnSKECDSA384,
+			false,
+		},
+		{
+			KeyAlgoSKECDSA384,
+			SigAlgoWebAuthnSKECDSA256,
+			false,
+		},
+		{
+			CertAlgoSKECDSA384v01,
+			SigAlgoWebAuthnSKECDSA256,
+			false,
+		},
+		{
+			KeyAlgoECDSA384,
+			KeyAlgoSKECDSA384,
+			false,
+		},
+		{
 			KeyAlgoSKED25519,
 			SigAlgoWebAuthnSKECDSA256,
 			false,
@@ -1976,6 +2026,93 @@ func TestCompatibleAlgoAndSignatures(t *testing.T) {
 		{
 			CertAlgoSKED25519v01,
 			SigAlgoWebAuthnSKECDSA256,
+			false,
+		},
+		{
+			CertAlgoWebAuthnSKECDSA256v01,
+			SigAlgoWebAuthnSKECDSA256,
+			true,
+		},
+		{
+			CertAlgoWebAuthnSKECDSA256v01,
+			KeyAlgoSKECDSA256,
+			true,
+		},
+		{
+			CertAlgoWebAuthnSKECDSA384v01,
+			SigAlgoWebAuthnSKECDSA384,
+			true,
+		},
+		{
+			CertAlgoWebAuthnSKECDSA384v01,
+			KeyAlgoSKECDSA384,
+			true,
+		},
+		{
+			CertAlgoWebAuthnSKECDSA256v01,
+			SigAlgoWebAuthnSKECDSA384,
+			false,
+		},
+		{
+			CertAlgoWebAuthnSKECDSA384v01,
+			KeyAlgoSKECDSA256,
+			false,
+		},
+		{
+			CertAlgoWebAuthnSKECDSA256v01,
+			KeyAlgoSKED25519,
+			false,
+		},
+		// A certificate algorithm is not a signature format.
+		{
+			KeyAlgoED25519,
+			CertAlgoED25519v01,
+			false,
+		},
+		{
+			CertAlgoED25519v01,
+			CertAlgoED25519v01,
+			false,
+		},
+		{
+			KeyAlgoECDSA256,
+			CertAlgoECDSA256v01,
+			false,
+		},
+		{
+			KeyAlgoSKED25519,
+			CertAlgoSKED25519v01,
+			false,
+		},
+		{
+			KeyAlgoSKECDSA256,
+			CertAlgoSKECDSA256v01,
+			false,
+		},
+		{
+			CertAlgoSKECDSA256v01,
+			CertAlgoSKECDSA256v01,
+			false,
+		},
+		{
+			SigAlgoWebAuthnSKECDSA256,
+			CertAlgoWebAuthnSKECDSA256v01,
+			false,
+		},
+		{
+			CertAlgoWebAuthnSKECDSA256v01,
+			CertAlgoWebAuthnSKECDSA256v01,
+			false,
+		},
+		{
+			CertAlgoWebAuthnSKECDSA384v01,
+			CertAlgoSKECDSA384v01,
+			false,
+		},
+		// Unknown algorithms are never compatible.
+		{
+			"unknown",
+			"unknown",
 			false,
 		},
 	}

@@ -1246,20 +1246,17 @@ func (s *skTestSigner) Sign(r io.Reader, data []byte) (*Signature, error) {
 			base64.RawURLEncoding.EncodeToString(data), origin)
 		return signWebAuthnSK(r, s.priv, s.application, data, s.flags, origin, clientData, "")
 	}
-	h := sha256.New()
-	h.Write([]byte(s.application))
-	appDigest := h.Sum(nil)
-	h.Reset()
-	h.Write(data)
-	dataDigest := h.Sum(nil)
+	params := skECDSATestParams(s.priv.Curve)
+	appDigest := sha256.Sum256([]byte(s.application))
+	dataDigest := sha256.Sum256(data)
 	var counter uint32 = 1
 	blob := struct {
 		ApplicationDigest []byte `ssh:"rest"`
 		Flags             byte
 		Counter           uint32
 		MessageDigest     []byte `ssh:"rest"`
-	}{appDigest, s.flags, counter, dataDigest}
-	h.Reset()
+	}{appDigest[:], s.flags, counter, dataDigest[:]}
+	h := params.hash.New()
 	h.Write(Marshal(blob))
 	digest := h.Sum(nil)
 	x, y, err := ecdsa.Sign(r, s.priv, digest)
@@ -1267,7 +1264,7 @@ func (s *skTestSigner) Sign(r io.Reader, data []byte) (*Signature, error) {
 		return nil, err
 	}
 	return &Signature{
-		Format: KeyAlgoSKECDSA256,
+		Format: params.skFormat,
 		Blob:   Marshal(struct{ R, S *big.Int }{x, y}),
 		Rest: Marshal(struct {
 			Flags   byte
@@ -1282,7 +1279,15 @@ func (s *skTestSigner) Sign(r io.Reader, data []byte) (*Signature, error) {
 // and (via cert) the cert-level route. It also confirms that non-SK
 // clients are unaffected by the new code path.
 func TestServerAuthSKUserPresence(t *testing.T) {
-	userKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	for _, curve := range skECDSATestCurves {
+		t.Run(curve.Params().Name, func(t *testing.T) {
+			testServerAuthSKUserPresence(t, curve)
+		})
+	}
+}
+
+func testServerAuthSKUserPresence(t *testing.T, curve elliptic.Curve) {
+	userKey, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1424,8 +1429,262 @@ func TestServerAuthSKUserPresence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := runAuth(t, certSigner, &cert.Permissions); err != nil {
+		if err := runAuth(t, certSigner, nil); err != nil {
 			t.Errorf("expected WebAuthn certificate auth with no-touch-required to succeed: %v", err)
+		}
+	})
+}
+
+// explicitAlgoPublicKeyAuth is a test-only AuthMethod that sends a publickey
+// userauth request using an explicitly specified algorithm name, allowing
+// tests to exercise server handling of algorithms that the Go client does not
+// negotiate itself (such as WebAuthn signature algorithms).
+type explicitAlgoPublicKeyAuth struct {
+	signer Signer
+	algo   string
+	query  bool
+}
+
+func (a explicitAlgoPublicKeyAuth) method() string { return "publickey" }
+
+func (a explicitAlgoPublicKeyAuth) auth(session []byte, user string, c packetConn, rand io.Reader, _ map[string][]byte) (authResult, []string, error) {
+	pubKey := a.signer.PublicKey().Marshal()
+	if a.query {
+		q := publickeyAuthMsg{
+			User:     user,
+			Service:  serviceSSH,
+			Method:   "publickey",
+			HasSig:   false,
+			Algoname: a.algo,
+			PubKey:   pubKey,
+		}
+		if err := c.writePacket(Marshal(&q)); err != nil {
+			return authFailure, nil, err
+		}
+		packet, err := c.readPacket()
+		if err != nil {
+			return authFailure, nil, err
+		}
+		switch packet[0] {
+		case msgUserAuthPubKeyOk:
+			var msg userAuthPubKeyOkMsg
+			if err := Unmarshal(packet, &msg); err != nil {
+				return authFailure, nil, err
+			}
+			if msg.Algo != a.algo || !bytes.Equal(msg.PubKey, pubKey) {
+				return authFailure, nil, fmt.Errorf("unexpected PK_OK: algo=%q", msg.Algo)
+			}
+		case msgUserAuthFailure:
+			return authFailure, nil, nil
+		default:
+			return authFailure, nil, unexpectedMessageError(msgUserAuthPubKeyOk, packet[0])
+		}
+	}
+
+	data := buildDataSignedForAuth(session, userAuthRequestMsg{
+		User:    user,
+		Service: serviceSSH,
+		Method:  "publickey",
+	}, a.algo, pubKey)
+	sign, err := a.signer.Sign(rand, data)
+	if err != nil {
+		return authFailure, nil, err
+	}
+	s := Marshal(sign)
+	sig := make([]byte, stringLength(len(s)))
+	marshalString(sig, s)
+	msg := publickeyAuthMsg{
+		User:     user,
+		Service:  serviceSSH,
+		Method:   "publickey",
+		HasSig:   true,
+		Algoname: a.algo,
+		PubKey:   pubKey,
+		Sig:      sig,
+	}
+	if err := c.writePacket(Marshal(&msg)); err != nil {
+		return authFailure, nil, err
+	}
+	return handleAuthResponse(c)
+}
+
+// sigFormatSigner is a Signer that overrides the format of the signatures
+// made by the underlying Signer.
+type sigFormatSigner struct {
+	Signer
+	format string
+}
+
+func (s sigFormatSigner) Sign(rand io.Reader, data []byte) (*Signature, error) {
+	sig, err := s.Signer.Sign(rand, data)
+	if err != nil {
+		return nil, err
+	}
+	sig.Format = s.format
+	return sig, nil
+}
+
+func TestServerAuthWebAuthnAlgorithms(t *testing.T) {
+	for _, curve := range skECDSATestCurves {
+		t.Run(curve.Params().Name, func(t *testing.T) {
+			testServerAuthWebAuthnAlgorithms(t, curve)
+		})
+	}
+}
+
+func testServerAuthWebAuthnAlgorithms(t *testing.T, curve elliptic.Curve) {
+	userKey, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := skECDSATestParams(curve)
+	otherCurve := elliptic.P384()
+	if curve == elliptic.P384() {
+		otherCurve = elliptic.P256()
+	}
+	otherParams := skECDSATestParams(otherCurve)
+
+	skPub := &skECDSAPublicKey{application: "ssh:", PublicKey: userKey.PublicKey}
+	webAuthnSigner := &skTestSigner{
+		priv:        userKey,
+		pub:         skPub,
+		flags:       flagUserPresence,
+		application: "ssh:",
+		webauthn:    true,
+	}
+
+	run := func(t *testing.T, auth AuthMethod, serverAlgos []string) (clientErr, srvErr error) {
+		t.Helper()
+		c1, c2, err := netPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c1.Close()
+		defer c2.Close()
+
+		serverConf := &ServerConfig{
+			PublicKeyAuthAlgorithms: serverAlgos,
+			PublicKeyCallback: func(ConnMetadata, PublicKey) (*Permissions, error) {
+				return nil, nil
+			},
+		}
+		serverConf.AddHostKey(testSigners["ecdsa"])
+
+		serverErr := make(chan error, 1)
+		go func() {
+			_, _, _, err := NewServerConn(c1, serverConf)
+			serverErr <- err
+		}()
+
+		clientConf := &ClientConfig{
+			User:            "user",
+			Auth:            []AuthMethod{auth},
+			HostKeyCallback: InsecureIgnoreHostKey(),
+		}
+		_, _, _, clientErr = NewClientConn(c2, "", clientConf)
+		srvErr = <-serverErr
+		return clientErr, srvErr
+	}
+
+	t.Run("WebAuthn algo accepted with default config", func(t *testing.T) {
+		auth := explicitAlgoPublicKeyAuth{signer: webAuthnSigner, algo: params.webAuthnFormat, query: true}
+		if err, _ := run(t, auth, nil); err != nil {
+			t.Errorf("expected WebAuthn auth with algo %q to succeed: %v", params.webAuthnFormat, err)
+		}
+	})
+	t.Run("WebAuthn algo accepted when only WebAuthn allowed", func(t *testing.T) {
+		auth := explicitAlgoPublicKeyAuth{signer: webAuthnSigner, algo: params.webAuthnFormat, query: true}
+		if err, _ := run(t, auth, []string{params.webAuthnFormat}); err != nil {
+			t.Errorf("expected WebAuthn auth to succeed when only %q allowed: %v", params.webAuthnFormat, err)
+		}
+	})
+	t.Run("WebAuthn signature rejected when excluded from PublicKeyAuthAlgorithms", func(t *testing.T) {
+		clientErr, srvErr := run(t, PublicKeys(webAuthnSigner), []string{params.skFormat})
+		if clientErr == nil {
+			t.Errorf("expected WebAuthn signature to be rejected when only %q is allowed", params.skFormat)
+		}
+		if srvErr == nil || !strings.Contains(srvErr.Error(), "not accepted") {
+			t.Errorf("got server error %v, want algorithm not accepted", srvErr)
+		}
+
+		auth := explicitAlgoPublicKeyAuth{signer: webAuthnSigner, algo: params.webAuthnFormat, query: true}
+		clientErr, srvErr = run(t, auth, []string{params.skFormat})
+		if clientErr == nil {
+			t.Errorf("expected WebAuthn algo %q to be rejected when only %q is allowed", params.webAuthnFormat, params.skFormat)
+		}
+		if srvErr == nil || !strings.Contains(srvErr.Error(), "not accepted") {
+			t.Errorf("got server error %v, want algorithm not accepted", srvErr)
+		}
+	})
+	cert := &Certificate{
+		Key:             skPub,
+		ValidPrincipals: []string{"user"},
+		CertType:        UserCert,
+		ValidBefore:     CertTimeInfinity,
+	}
+	if err := cert.SignCert(rand.Reader, testSigners["ecdsa"]); err != nil {
+		t.Fatal(err)
+	}
+	webAuthnCertSigner, err := NewCertSigner(cert, webAuthnSigner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRejected := func(t *testing.T, auth AuthMethod, serverAlgos []string, want string) {
+		t.Helper()
+		clientErr, srvErr := run(t, auth, serverAlgos)
+		if clientErr == nil {
+			t.Error("expected auth to be rejected")
+		}
+		if srvErr == nil || !strings.Contains(srvErr.Error(), want) {
+			t.Errorf("got server error %v, want %q", srvErr, want)
+		}
+	}
+	t.Run("WebAuthn certificate algo accepted with default config", func(t *testing.T) {
+		auth := explicitAlgoPublicKeyAuth{signer: webAuthnCertSigner, algo: params.webAuthnCertAlgo, query: true}
+		if err, _ := run(t, auth, nil); err != nil {
+			t.Errorf("expected WebAuthn certificate auth with algo %q to succeed: %v", params.webAuthnCertAlgo, err)
+		}
+	})
+	t.Run("WebAuthn certificate algo accepted when only WebAuthn allowed", func(t *testing.T) {
+		auth := explicitAlgoPublicKeyAuth{signer: webAuthnCertSigner, algo: params.webAuthnCertAlgo, query: true}
+		if err, _ := run(t, auth, []string{params.webAuthnFormat}); err != nil {
+			t.Errorf("expected WebAuthn certificate auth to succeed when only %q allowed: %v", params.webAuthnFormat, err)
+		}
+	})
+	t.Run("WebAuthn certificate algo rejected when excluded from PublicKeyAuthAlgorithms", func(t *testing.T) {
+		auth := explicitAlgoPublicKeyAuth{signer: webAuthnCertSigner, algo: params.webAuthnCertAlgo, query: true}
+		wantRejected(t, auth, []string{params.skFormat}, "not accepted")
+	})
+	t.Run("WebAuthn certificate algo rejected for a key that is not a certificate", func(t *testing.T) {
+		auth := explicitAlgoPublicKeyAuth{signer: webAuthnSigner, algo: params.webAuthnCertAlgo}
+		wantRejected(t, auth, nil, "not compatible with selected algorithm")
+	})
+	t.Run("WebAuthn algo rejected for a certificate", func(t *testing.T) {
+		auth := explicitAlgoPublicKeyAuth{signer: webAuthnCertSigner, algo: params.webAuthnFormat}
+		wantRejected(t, auth, nil, "not compatible with selected algorithm")
+	})
+	t.Run("mismatched curve WebAuthn certificate algo rejected", func(t *testing.T) {
+		auth := explicitAlgoPublicKeyAuth{signer: webAuthnCertSigner, algo: otherParams.webAuthnCertAlgo}
+		wantRejected(t, auth, nil, "not compatible with selected algorithm")
+	})
+	t.Run("certificate algo as signature format rejected", func(t *testing.T) {
+		// A certificate algorithm is not a signature format. Such a
+		// signature must fail the authentication attempt, rather than
+		// being a parse error that drops the connection.
+		for _, format := range []string{params.webAuthnCertAlgo, cert.Type()} {
+			signer := sigFormatSigner{Signer: webAuthnCertSigner, format: format}
+			auth := explicitAlgoPublicKeyAuth{signer: signer, algo: params.webAuthnCertAlgo}
+			wantRejected(t, auth, nil, fmt.Sprintf("algorithm %q not accepted", format))
+		}
+	})
+	t.Run("mismatched curve WebAuthn algo rejected", func(t *testing.T) {
+		auth := explicitAlgoPublicKeyAuth{signer: webAuthnSigner, algo: otherParams.webAuthnFormat, query: false}
+		clientErr, srvErr := run(t, auth, nil)
+		if clientErr == nil {
+			t.Errorf("expected mismatched curve algo %q for key %q to be rejected", otherParams.webAuthnFormat, skPub.Type())
+		}
+		if srvErr == nil || !strings.Contains(srvErr.Error(), "not compatible with selected algorithm") {
+			t.Errorf("got server error %v, want incompatible algorithm error", srvErr)
 		}
 	})
 }

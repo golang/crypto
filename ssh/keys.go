@@ -45,6 +45,7 @@ const (
 	KeyAlgoECDSA256    = "ecdsa-sha2-nistp256"
 	KeyAlgoSKECDSA256  = "sk-ecdsa-sha2-nistp256@openssh.com"
 	KeyAlgoECDSA384    = "ecdsa-sha2-nistp384"
+	KeyAlgoSKECDSA384  = "sk-ecdsa-sha2-nistp384@openssh.com"
 	KeyAlgoECDSA521    = "ecdsa-sha2-nistp521"
 	KeyAlgoED25519     = "ssh-ed25519"
 	KeyAlgoSKED25519   = "sk-ssh-ed25519@openssh.com"
@@ -65,12 +66,14 @@ const (
 	KeyAlgoRSASHA256 = "rsa-sha2-256"
 	KeyAlgoRSASHA512 = "rsa-sha2-512"
 
-	// SigAlgoWebAuthnSKECDSA256 is only a signature algorithm, not a public key
-	// format, so it can't appear as a PublicKey.Type. The corresponding
-	// PublicKey.Type is KeyAlgoSKECDSA256. Such signatures are produced by a
+	// SigAlgoWebAuthnSKECDSA256 and SigAlgoWebAuthnSKECDSA384 are only
+	// signature algorithms, not public key formats, so they can't appear as a
+	// PublicKey.Type. The corresponding PublicKey.Type is KeyAlgoSKECDSA256
+	// and KeyAlgoSKECDSA384, respectively. Such signatures are produced by a
 	// web browser using the WebAuthn API. This package can verify them but
 	// doesn't produce them. See openssh/PROTOCOL.u2f, 'webauthn signatures'.
 	SigAlgoWebAuthnSKECDSA256 = "webauthn-sk-ecdsa-sha2-nistp256@openssh.com"
+	SigAlgoWebAuthnSKECDSA384 = "webauthn-sk-ecdsa-sha2-nistp384@openssh.com"
 )
 
 const (
@@ -90,8 +93,8 @@ func parsePubKey(in []byte, algo string) (pubKey PublicKey, rest []byte, err err
 		return parseRSA(in)
 	case KeyAlgoECDSA256, KeyAlgoECDSA384, KeyAlgoECDSA521:
 		return parseECDSA(in, algo)
-	case KeyAlgoSKECDSA256:
-		return parseSKECDSA(in)
+	case KeyAlgoSKECDSA256, KeyAlgoSKECDSA384:
+		return parseSKECDSA(in, algo)
 	case KeyAlgoED25519:
 		return parseED25519(in)
 	case KeyAlgoSKED25519:
@@ -100,8 +103,8 @@ func parsePubKey(in []byte, algo string) (pubKey PublicKey, rest []byte, err err
 		return parseMLDSA(in, algo)
 	case KeyAlgoMLDSA44Ed25519:
 		return parseComposite(in, algo)
-	case CertAlgoRSAv01, CertAlgoECDSA256v01, CertAlgoECDSA384v01, CertAlgoECDSA521v01, CertAlgoSKECDSA256v01, CertAlgoED25519v01, CertAlgoSKED25519v01,
-		CertAlgoMLDSA44v01Go, CertAlgoMLDSA65v01Go, CertAlgoMLDSA87v01Go, CertAlgoMLDSA44Ed25519:
+	case CertAlgoRSAv01, CertAlgoECDSA256v01, CertAlgoECDSA384v01, CertAlgoECDSA521v01, CertAlgoSKECDSA256v01, CertAlgoSKECDSA384v01,
+		CertAlgoED25519v01, CertAlgoSKED25519v01, CertAlgoMLDSA44v01Go, CertAlgoMLDSA65v01Go, CertAlgoMLDSA87v01Go, CertAlgoMLDSA44Ed25519:
 		cert, err := parseCert(in, certKeyAlgoNames[algo])
 		if err != nil {
 			return nil, nil, err
@@ -838,14 +841,20 @@ type skECDSAPublicKey struct {
 }
 
 func (k *skECDSAPublicKey) Type() string {
-	return KeyAlgoSKECDSA256
+	return "sk-ecdsa-sha2-" + k.nistID() + "@openssh.com"
 }
 
 func (k *skECDSAPublicKey) nistID() string {
-	return "nistp256"
+	switch k.Params().BitSize {
+	case 256:
+		return "nistp256"
+	case 384:
+		return "nistp384"
+	}
+	panic("ssh: unsupported sk-ecdsa key size")
 }
 
-func parseSKECDSA(in []byte) (out PublicKey, rest []byte, err error) {
+func parseSKECDSA(in []byte, algo string) (out PublicKey, rest []byte, err error) {
 	var w struct {
 		Curve       string
 		KeyBytes    []byte
@@ -860,10 +869,17 @@ func parseSKECDSA(in []byte) (out PublicKey, rest []byte, err error) {
 	key := new(skECDSAPublicKey)
 	key.application = w.Application
 
-	if w.Curve != "nistp256" {
+	switch algo {
+	case KeyAlgoSKECDSA256:
+		key.Curve = elliptic.P256()
+	case KeyAlgoSKECDSA384:
+		key.Curve = elliptic.P384()
+	default:
+		return nil, nil, fmt.Errorf("ssh: unsupported sk-ecdsa key type %q", algo)
+	}
+	if w.Curve != key.nistID() {
 		return nil, nil, errors.New("ssh: unsupported curve")
 	}
-	key.Curve = elliptic.P256()
 
 	key.X, key.Y = elliptic.Unmarshal(key.Curve, w.KeyBytes)
 	if key.X == nil || key.Y == nil {
@@ -892,6 +908,11 @@ func (k *skECDSAPublicKey) Marshal() []byte {
 }
 
 func (k *skECDSAPublicKey) Verify(data []byte, sig *Signature) error {
+	// The signature algorithm must match the curve of the key.
+	if keyFormatForAlgorithm(sig.Format) != k.Type() {
+		return fmt.Errorf("ssh: signature type %q for key type %q", sig.Format, k.Type())
+	}
+
 	// The signature covers the digest of either data, for an SK signature, or
 	// of the WebAuthn clientData that contains data as its challenge, for a
 	// WebAuthn signature.
@@ -899,13 +920,13 @@ func (k *skECDSAPublicKey) Verify(data []byte, sig *Signature) error {
 	var counter uint32
 	var extensions, message []byte
 	switch sig.Format {
-	case KeyAlgoSKECDSA256:
+	case KeyAlgoSKECDSA256, KeyAlgoSKECDSA384:
 		var skf skFields
 		if err := Unmarshal(sig.Rest, &skf); err != nil {
 			return err
 		}
 		flags, counter, message = skf.Flags, skf.Counter, data
-	case SigAlgoWebAuthnSKECDSA256:
+	case SigAlgoWebAuthnSKECDSA256, SigAlgoWebAuthnSKECDSA384:
 		var waf webAuthnSKFields
 		if err := Unmarshal(sig.Rest, &waf); err != nil {
 			return err
@@ -915,21 +936,13 @@ func (k *skECDSAPublicKey) Verify(data []byte, sig *Signature) error {
 		}
 		flags, counter = waf.Flags, waf.Counter
 		extensions, message = []byte(waf.Extensions), []byte(waf.ClientData)
-	default:
-		return fmt.Errorf("ssh: signature type %q for key type %q", sig.Format, k.Type())
 	}
 
-	hash, err := hashFunc(sig.Format)
-	if err != nil {
-		return err
-	}
-	h := hash.New()
-	h.Write([]byte(k.application))
-	appDigest := h.Sum(nil)
-
-	h.Reset()
-	h.Write(message)
-	messageDigest := h.Sum(nil)
+	// As specified by FIDO2/CTAP2, the application and message digests are
+	// always SHA-256, whatever the curve. Only the hash of the authenticator
+	// data, signed with ECDSA, depends on the curve (see hashFunc).
+	appDigest := sha256.Sum256([]byte(k.application))
+	messageDigest := sha256.Sum256(message)
 
 	var ecSig struct {
 		R *big.Int
@@ -950,17 +963,19 @@ func (k *skECDSAPublicKey) Verify(data []byte, sig *Signature) error {
 		Extensions        []byte `ssh:"rest"`
 		MessageDigest     []byte `ssh:"rest"`
 	}{
-		appDigest,
+		appDigest[:],
 		flags,
 		counter,
 		extensions,
-		messageDigest,
+		messageDigest[:],
 	}
 
-	original := Marshal(blob)
-
-	h.Reset()
-	h.Write(original)
+	hash, err := hashFunc(sig.Format)
+	if err != nil {
+		return err
+	}
+	h := hash.New()
+	h.Write(Marshal(blob))
 	digest := h.Sum(nil)
 
 	if ecdsa.Verify((*ecdsa.PublicKey)(&k.PublicKey), digest, ecSig.R, ecSig.S) {
@@ -987,12 +1002,14 @@ func verifyWebAuthnClientData(waf *webAuthnSKFields, data []byte) error {
 	// members first, in this order (W3C WebAuthn, Section 5.8.1.1), so only
 	// this prefix is compared. Like OpenSSH, the rest of clientData
 	// (crossOrigin, any other members) is ignored, and the origin must not
-	// contain a quote since it would end the JSON string early.
-	if strings.Contains(waf.Origin, `"`) {
+	// contain a quote or NUL byte since a quote would end the JSON string
+	// early and OpenSSH reads origin as a C string.
+	if strings.ContainsAny(waf.Origin, "\"\x00") {
 		return errors.New("ssh: invalid webauthn origin")
 	}
-	expectedPrefix := fmt.Sprintf(`{"type":"webauthn.get","challenge":"%s","origin":"%s"`,
-		base64.RawURLEncoding.EncodeToString(data), waf.Origin)
+	expectedPrefix := `{"type":"webauthn.get","challenge":"` +
+		base64.RawURLEncoding.EncodeToString(data) +
+		`","origin":"` + waf.Origin + `"`
 	if !strings.HasPrefix(waf.ClientData, expectedPrefix) {
 		return errors.New("ssh: invalid webauthn clientData")
 	}

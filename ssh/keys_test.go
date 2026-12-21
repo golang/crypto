@@ -6,6 +6,7 @@ package ssh
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/dsa"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -70,12 +71,17 @@ func TestParsePublicKeyWithSigningAlgoAsKeyFormat(t *testing.T) {
 		t.Errorf(`got %v, expected 'signature algorithm "rsa-sha2-256" isn't a key format'`, err)
 	}
 
-	_, _, err = parsePubKey(nil, SigAlgoWebAuthnSKECDSA256)
-	if err == nil {
-		t.Fatal("parsing a public key using SigAlgoWebAuthnSKECDSA256 as the key format succeeded unexpectedly")
-	}
-	if !strings.Contains(err.Error(), `signature algorithm "webauthn-sk-ecdsa-sha2-nistp256@openssh.com" isn't a key format`) {
-		t.Errorf("got %v, expected isn't a key format error for %q", err, SigAlgoWebAuthnSKECDSA256)
+	for _, algo := range []string{
+		SigAlgoWebAuthnSKECDSA256, SigAlgoWebAuthnSKECDSA384,
+		CertAlgoWebAuthnSKECDSA256v01, CertAlgoWebAuthnSKECDSA384v01,
+	} {
+		_, _, err = parsePubKey(nil, algo)
+		if err == nil {
+			t.Fatalf("parsing a public key using %q as the key format succeeded unexpectedly", algo)
+		}
+		if !strings.Contains(err.Error(), fmt.Sprintf(`signature algorithm %q isn't a key format`, algo)) {
+			t.Errorf("got %v, expected isn't a key format error for %q", err, algo)
+		}
 	}
 }
 
@@ -91,18 +97,20 @@ func TestParsePublicKeyUnknownAlgoSanitized(t *testing.T) {
 }
 
 func TestVerifySignatureFormatSanitized(t *testing.T) {
-	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
 	edPub, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	keys := map[string]PublicKey{
-		"sk-ecdsa":   &skECDSAPublicKey{PublicKey: ecKey.PublicKey},
 		"sk-ed25519": &skEd25519PublicKey{PublicKey: edPub},
 		"cert":       testSigners["cert"].PublicKey(),
+	}
+	for _, curve := range skECDSATestCurves {
+		ecKey, err := ecdsa.GenerateKey(curve, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys["sk-ecdsa-"+curve.Params().Name] = &skECDSAPublicKey{PublicKey: ecKey.PublicKey}
 	}
 	for name, k := range testPublicKeys {
 		keys[name] = k
@@ -1292,6 +1300,46 @@ func TestSKKeys(t *testing.T) {
 	}
 }
 
+// skECDSATestCurves are the curves of the SK ECDSA key types.
+var skECDSATestCurves = []elliptic.Curve{elliptic.P256(), elliptic.P384()}
+
+// skECDSAParams are the algorithm names and hash of an SK ECDSA curve. See
+// openssh/PROTOCOL.u2f.
+type skECDSAParams struct {
+	// skFormat and webAuthnFormat are the SK and WebAuthn signature formats.
+	skFormat, webAuthnFormat string
+	// webAuthnCertAlgo is the certificate algorithm that selects
+	// webAuthnFormat signatures.
+	webAuthnCertAlgo string
+	// hash is the hash of the authenticator data signed with ECDSA. The
+	// application and message digests in the authenticator data are always
+	// SHA-256.
+	hash crypto.Hash
+}
+
+// skECDSATestParams returns the skECDSAParams for an SK ECDSA key on curve.
+// They are spelled out, rather than using the package constants, so that
+// the tests check the names too.
+func skECDSATestParams(curve elliptic.Curve) skECDSAParams {
+	switch curve {
+	case elliptic.P256():
+		return skECDSAParams{
+			skFormat:         "sk-ecdsa-sha2-nistp256@openssh.com",
+			webAuthnFormat:   "webauthn-sk-ecdsa-sha2-nistp256@openssh.com",
+			webAuthnCertAlgo: "webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
+			hash:             crypto.SHA256,
+		}
+	case elliptic.P384():
+		return skECDSAParams{
+			skFormat:         "sk-ecdsa-sha2-nistp384@openssh.com",
+			webAuthnFormat:   "webauthn-sk-ecdsa-sha2-nistp384@openssh.com",
+			webAuthnCertAlgo: "webauthn-sk-ecdsa-sha2-nistp384-cert-v01@openssh.com",
+			hash:             crypto.SHA384,
+		}
+	}
+	panic("unsupported SK ECDSA curve " + curve.Params().Name)
+}
+
 // skTestHarness builds SK-formatted signatures over a fixed payload
 // using a caller-supplied signing function, letting tests vary the UP
 // flag byte without duplicating the wire-format scaffolding.
@@ -1299,11 +1347,12 @@ type skTestHarness struct {
 	format      string
 	application string
 	data        []byte
-	// sign takes the SHA-256 digest of the marshalled SK blob and
-	// returns the value to embed in Signature.Blob. For ECDSA keys the
-	// helper feeds the digest to ecdsa.Sign; for ed25519 the helper
-	// feeds the raw marshalled blob to ed25519.Sign.
+	// sign takes the digest of the marshalled SK blob, using digestHash
+	// (SHA-256 if zero), and returns the value to embed in Signature.Blob.
+	// For ECDSA keys the helper feeds the digest to ecdsa.Sign; for ed25519
+	// the helper feeds the raw marshalled blob to ed25519.Sign.
 	signDigest func(digest []byte) []byte
+	digestHash crypto.Hash
 	signBlob   func(blob []byte) []byte
 }
 
@@ -1328,7 +1377,11 @@ func (h skTestHarness) sign(t *testing.T, flags byte) *Signature {
 
 	var sigBlob []byte
 	if h.signDigest != nil {
-		hsh.Reset()
+		digestHash := h.digestHash
+		if digestHash == 0 {
+			digestHash = crypto.SHA256
+		}
+		hsh := digestHash.New()
 		hsh.Write(marshalled)
 		sigBlob = h.signDigest(hsh.Sum(nil))
 	} else {
@@ -1346,13 +1399,19 @@ func (h skTestHarness) sign(t *testing.T, flags byte) *Signature {
 }
 
 func TestSKUserPresence(t *testing.T) {
-	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+	for _, curve := range skECDSATestCurves {
+		t.Run(curve.Params().Name, func(t *testing.T) {
+			testSKUserPresence(t, curve)
+		})
 	}
+}
 
-	h := skTestHarness{
-		format:      "sk-ecdsa-sha2-nistp256@openssh.com",
+// newSKECDSATestHarness returns an skTestHarness that signs with ecKey,
+// like an authenticator would.
+func newSKECDSATestHarness(t *testing.T, ecKey *ecdsa.PrivateKey) skTestHarness {
+	params := skECDSATestParams(ecKey.Curve)
+	return skTestHarness{
+		format:      params.skFormat,
 		application: "ssh:",
 		data:        []byte("test data"),
 		signDigest: func(digest []byte) []byte {
@@ -1362,7 +1421,17 @@ func TestSKUserPresence(t *testing.T) {
 			}
 			return Marshal(struct{ R, S *big.Int }{r, s})
 		},
+		digestHash: params.hash,
 	}
+}
+
+func testSKUserPresence(t *testing.T, curve elliptic.Curve) {
+	ecKey, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h := newSKECDSATestHarness(t, ecKey)
 
 	pk := &skECDSAPublicKey{
 		application: h.application,
@@ -1399,13 +1468,10 @@ func TestSKUserPresence(t *testing.T) {
 // simulating a web browser using a FIDO authenticator. Only the fields that
 // tests need to control are parameters.
 func signWebAuthnSK(rand io.Reader, ecKey *ecdsa.PrivateKey, app string, data []byte, flags byte, origin, clientData, extensions string) (*Signature, error) {
-	h := sha256.New()
-	h.Write([]byte(app))
-	appDigest := h.Sum(nil)
+	params := skECDSATestParams(ecKey.Curve)
 
-	h.Reset()
-	h.Write([]byte(clientData))
-	clientDataDigest := h.Sum(nil)
+	appDigest := sha256.Sum256([]byte(app))
+	clientDataDigest := sha256.Sum256([]byte(clientData))
 
 	var counter uint32 = 42
 	blob := struct {
@@ -1415,13 +1481,13 @@ func signWebAuthnSK(rand io.Reader, ecKey *ecdsa.PrivateKey, app string, data []
 		Extensions        []byte `ssh:"rest"`
 		MessageDigest     []byte `ssh:"rest"`
 	}{
-		appDigest,
+		appDigest[:],
 		flags,
 		counter,
 		[]byte(extensions),
-		clientDataDigest,
+		clientDataDigest[:],
 	}
-	h.Reset()
+	h := params.hash.New()
 	h.Write(Marshal(blob))
 	digest := h.Sum(nil)
 
@@ -1431,7 +1497,7 @@ func signWebAuthnSK(rand io.Reader, ecKey *ecdsa.PrivateKey, app string, data []
 	}
 
 	return &Signature{
-		Format: SigAlgoWebAuthnSKECDSA256,
+		Format: params.webAuthnFormat,
 		Blob:   Marshal(struct{ R, S *big.Int }{r, s}),
 		Rest: Marshal(webAuthnSKFields{
 			Flags:      flags,
@@ -1444,7 +1510,15 @@ func signWebAuthnSK(rand io.Reader, ecKey *ecdsa.PrivateKey, app string, data []
 }
 
 func TestWebAuthnSKVerify(t *testing.T) {
-	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	for _, curve := range skECDSATestCurves {
+		t.Run(curve.Params().Name, func(t *testing.T) {
+			testWebAuthnSKVerify(t, curve)
+		})
+	}
+}
+
+func testWebAuthnSKVerify(t *testing.T, curve elliptic.Curve) {
+	ecKey, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1550,6 +1624,30 @@ func TestWebAuthnSKVerify(t *testing.T) {
 			clientData: fmt.Sprintf(`{"type":"webauthn.get","challenge":"%s","origin":"https://example.com"evil"}`, challenge),
 		},
 		{
+			name:       "NUL in origin",
+			flags:      flagUserPresence,
+			origin:     "https://example.com\x00evil",
+			clientData: fmt.Sprintf("{\"type\":\"webauthn.get\",\"challenge\":\"%s\",\"origin\":\"https://example.com\x00evil\"}", challenge),
+		},
+		{
+			name:       "origin is prefix of clientData origin",
+			flags:      flagUserPresence,
+			origin:     origin,
+			clientData: fmt.Sprintf(`{"type":"webauthn.get","challenge":"%s","origin":"%s.evil.example"}`, challenge, origin),
+		},
+		{
+			name:       "empty origin with non-empty clientData origin",
+			flags:      flagUserPresence,
+			origin:     "",
+			clientData: validClientData,
+		},
+		{
+			name:       "unterminated origin in clientData",
+			flags:      flagUserPresence,
+			origin:     origin,
+			clientData: fmt.Sprintf(`{"type":"webauthn.get","challenge":"%s","origin":"%s`, challenge, origin),
+		},
+		{
 			name:       "wrong webauthn type",
 			flags:      flagUserPresence,
 			origin:     origin,
@@ -1585,8 +1683,156 @@ func TestWebAuthnSKVerify(t *testing.T) {
 	}
 }
 
+// TestSKECDSAP384OpenSSHKeys parses the sk-ecdsa-sha2-nistp384@openssh.com
+// public key and certificate from OpenSSH's
+// regress/unittests/sshkey/testdata/ecdsa384_sk1{.pub,-cert.pub,.fp}.
+func TestSKECDSAP384OpenSSHKeys(t *testing.T) {
+	const (
+		pubKey      = "sk-ecdsa-sha2-nistp384@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAzODRAb3BlbnNzaC5jb20AAAAIbmlzdHAzODQAAABhBBjsGoEZSZNFncriPKXyVcH+kEWztu2XM9pmMMbOebGBQ53C02cE4d2MaV3Z6GcDLAFb/7Pt2bm8GQ3xxwIwfv9vSyfT3JaaqqIbNS/RxulsHkTpGIaQPVV3nsmJ4Rt4pQAAAARzc2g6 ECDSA384-SK test key #1"
+		cert        = "sk-ecdsa-sha2-nistp384-cert-v01@openssh.com AAAAK3NrLWVjZHNhLXNoYTItbmlzdHAzODQtY2VydC12MDFAb3BlbnNzaC5jb20AAAAgQK1fFV/2FUnEDFvuAqeMKTj4BunMN+RhmlOVSATKdYkAAAAIbmlzdHAzODQAAABhBBjsGoEZSZNFncriPKXyVcH+kEWztu2XM9pmMMbOebGBQ53C02cE4d2MaV3Z6GcDLAFb/7Pt2bm8GQ3xxwIwfv9vSyfT3JaaqqIbNS/RxulsHkTpGIaQPVV3nsmJ4Rt4pQAAAARzc2g6AAAAAAAAAAcAAAACAAAABmp1bGl1cwAAABIAAAAFaG9zdDEAAAAFaG9zdDIAAAAANot1UAAAAABNHdPQAAAAAAAAAAAAAAAAAAAAaAAAABNlY2RzYS1zaGEyLW5pc3RwMjU2AAAACG5pc3RwMjU2AAAAQQSkNjMOVhSNKZ1YoG8NT1rs11BIY+JfPtlzbOQ7p6ieKbWhC37V76Nbi8D/XLEuXJqKCZN+4iE9TIO96msQz+rYAAAAZAAAABNlY2RzYS1zaGEyLW5pc3RwMjU2AAAASQAAACEA0nn/jH1ngYULydBm6Pm7xIPdWMpWDwT+ftw+zx8i4l0AAAAgCvEkUN2IidakH1NQvENzL+CQ9OwL7aO7BMnarLA8FdM= ECDSA384-SK test key #1"
+		fingerprint = "SHA256:5bOPIZt8mDQq1kn1opvCLd6gS372BeBv9UjTBewwRMs"
+	)
+
+	pk, _, _, _, err := ParseAuthorizedKey([]byte(pubKey))
+	if err != nil {
+		t.Fatalf("ParseAuthorizedKey(public key): %v", err)
+	}
+	if pk.Type() != KeyAlgoSKECDSA384 {
+		t.Errorf("public key type = %q, want %q", pk.Type(), KeyAlgoSKECDSA384)
+	}
+	if got := FingerprintSHA256(pk); got != fingerprint {
+		t.Errorf("public key fingerprint = %q, want %q", got, fingerprint)
+	}
+	if cryptoPub := pk.(CryptoPublicKey).CryptoPublicKey().(*ecdsa.PublicKey); cryptoPub.Curve != elliptic.P384() {
+		t.Errorf("public key curve = %s, want P-384", cryptoPub.Curve.Params().Name)
+	}
+	if got, want := string(MarshalAuthorizedKey(pk)), strings.Join(strings.Fields(pubKey)[:2], " ")+"\n"; got != want {
+		t.Errorf("MarshalAuthorizedKey = %q, want %q", got, want)
+	}
+
+	certPub, _, _, _, err := ParseAuthorizedKey([]byte(cert))
+	if err != nil {
+		t.Fatalf("ParseAuthorizedKey(certificate): %v", err)
+	}
+	c, ok := certPub.(*Certificate)
+	if !ok {
+		t.Fatalf("got %T, want *Certificate", certPub)
+	}
+	if c.Type() != CertAlgoSKECDSA384v01 {
+		t.Errorf("certificate type = %q, want %q", c.Type(), CertAlgoSKECDSA384v01)
+	}
+	if !bytes.Equal(c.Key.Marshal(), pk.Marshal()) {
+		t.Error("certificate key differs from the public key")
+	}
+	if err := c.SignatureKey.Verify(c.bytesForSigning(), c.Signature); err != nil {
+		t.Errorf("certificate signature does not verify: %v", err)
+	}
+	if got, want := string(MarshalAuthorizedKey(c)), strings.Join(strings.Fields(cert)[:2], " ")+"\n"; got != want {
+		t.Errorf("MarshalAuthorizedKey(cert) = %q, want %q", got, want)
+	}
+}
+
+func TestSKECDSACurveMismatch(t *testing.T) {
+	p256Key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384Key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The key type and the curve name must agree.
+	for _, tc := range []struct {
+		keyType, curve string
+		key            *ecdsa.PrivateKey
+	}{
+		{KeyAlgoSKECDSA256, "nistp384", p384Key},
+		{KeyAlgoSKECDSA384, "nistp256", p256Key},
+		{KeyAlgoSKECDSA256, "nistp256", p384Key},
+		{KeyAlgoSKECDSA384, "nistp384", p256Key},
+	} {
+		w := struct {
+			Name, Curve string
+			Key         []byte
+			Application string
+		}{tc.keyType, tc.curve, elliptic.Marshal(tc.key.Curve, tc.key.X, tc.key.Y), "ssh:"}
+		if _, err := ParsePublicKey(Marshal(w)); err == nil {
+			t.Errorf("ParsePublicKey(%s key with curve %s and a %s point) succeeded unexpectedly",
+				tc.keyType, tc.curve, tc.key.Curve.Params().Name)
+		}
+	}
+
+	for _, key := range []*ecdsa.PrivateKey{p256Key, p384Key} {
+		pk := &skECDSAPublicKey{application: "ssh:", PublicKey: key.PublicKey}
+		parsed, err := ParsePublicKey(pk.Marshal())
+		if err != nil {
+			t.Fatalf("ParsePublicKey(%s): %v", pk.Type(), err)
+		}
+		if !bytes.Equal(parsed.Marshal(), pk.Marshal()) {
+			t.Errorf("%s key does not round trip", pk.Type())
+		}
+	}
+
+	// A signature in the format of the other curve is rejected, even when it
+	// is otherwise valid.
+	data := []byte("test data")
+	for _, tc := range []struct {
+		key        *ecdsa.PrivateKey
+		otherCurve elliptic.Curve
+	}{
+		{p256Key, elliptic.P384()},
+		{p384Key, elliptic.P256()},
+	} {
+		pk := &skECDSAPublicKey{application: "ssh:", PublicKey: tc.key.PublicKey}
+		other := skECDSATestParams(tc.otherCurve)
+
+		h := newSKECDSATestHarness(t, tc.key)
+		h.data = data
+		sig := h.sign(t, flagUserPresence)
+		if err := pk.Verify(data, sig); err != nil {
+			t.Fatalf("%s: Verify(valid signature): %v", pk.Type(), err)
+		}
+		sig.Format = other.skFormat
+		if err := pk.Verify(data, sig); err == nil || !strings.Contains(err.Error(), "signature type") {
+			t.Errorf("%s: Verify(signature with format %q) = %v, want a signature type error", pk.Type(), other.skFormat, err)
+		}
+
+		challenge := base64.RawURLEncoding.EncodeToString(data)
+		clientData := fmt.Sprintf(`{"type":"webauthn.get","challenge":"%s","origin":"https://example.com"}`, challenge)
+		sig, err = signWebAuthnSK(rand.Reader, tc.key, "ssh:", data, flagUserPresence, "https://example.com", clientData, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pk.Verify(data, sig); err != nil {
+			t.Fatalf("%s: Verify(valid WebAuthn signature): %v", pk.Type(), err)
+		}
+		sig.Format = other.webAuthnFormat
+		if err := pk.Verify(data, sig); err == nil || !strings.Contains(err.Error(), "signature type") {
+			t.Errorf("%s: Verify(signature with format %q) = %v, want a signature type error", pk.Type(), other.webAuthnFormat, err)
+		}
+	}
+
+	// For P-384, the authenticator data is signed using SHA-384, not
+	// SHA-256.
+	h := newSKECDSATestHarness(t, p384Key)
+	h.digestHash = crypto.SHA256
+	pk := &skECDSAPublicKey{application: "ssh:", PublicKey: p384Key.PublicKey}
+	if err := pk.Verify(h.data, h.sign(t, flagUserPresence)); err == nil {
+		t.Error("Verify(P-384 signature over a SHA-256 digest) succeeded unexpectedly")
+	}
+}
+
 func TestSKKeyWithoutUP(t *testing.T) {
-	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	for _, curve := range skECDSATestCurves {
+		t.Run(curve.Params().Name, func(t *testing.T) {
+			testSKKeyWithoutUP(t, curve)
+		})
+	}
+}
+
+func testSKKeyWithoutUP(t *testing.T, curve elliptic.Curve) {
+	ecKey, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1831,8 +2077,10 @@ func TestCryptoPublicKey(t *testing.T) {
 		var p2 PublicKey
 		switch pub := k1.CryptoPublicKey().(type) {
 		case *ecdsa.PublicKey:
+			// The application isn't part of the CryptoPublicKey, and
+			// isn't always "ssh:" for WebAuthn keys.
 			p2 = &skECDSAPublicKey{
-				application: "ssh:",
+				application: p1.(*skECDSAPublicKey).application,
 				PublicKey:   *pub,
 			}
 		case ed25519.PublicKey:
