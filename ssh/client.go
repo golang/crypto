@@ -156,6 +156,10 @@ func (c *connection) clientHandshake(dialAddress string, config *ClientConfig) e
 // verifyHostKeySignature verifies the host key obtained in the key exchange.
 // algo is the negotiated algorithm, and may be a certificate type.
 func verifyHostKeySignature(hostKey PublicKey, algo string, result *kexResult) error {
+	if want := keyFormatForAlgorithm(algo); want == "" || hostKey.Type() != want {
+		return fmt.Errorf("ssh: invalid host key type %q, expected %q", hostKey.Type(), want)
+	}
+
 	sig, rest, ok := parseSignatureBody(result.Signature)
 	if len(rest) > 0 || !ok {
 		return errors.New("ssh: signature parse error")

@@ -132,7 +132,11 @@ func TestVerifyHostKeySignature(t *testing.T) {
 		{"rsa", KeyAlgoRSA, KeyAlgoRSA, ""},
 		{"rsa", KeyAlgoRSASHA256, KeyAlgoRSASHA256, ""},
 		{"rsa", KeyAlgoRSA, KeyAlgoRSASHA512, `ssh: invalid signature algorithm "ssh-rsa", expected "rsa-sha2-512"`},
+		{"rsa", KeyAlgoRSASHA256, CertAlgoRSASHA256v01, `ssh: invalid host key type "ssh-rsa", expected "ssh-rsa-cert-v01@openssh.com"`},
 		{"ed25519", KeyAlgoED25519, KeyAlgoED25519, ""},
+		{"ed25519", KeyAlgoED25519, CertAlgoED25519v01, `ssh: invalid host key type "ssh-ed25519", expected "ssh-ed25519-cert-v01@openssh.com"`},
+		{"cert", KeyAlgoECDSA256, CertAlgoECDSA256v01, ""},
+		{"cert", KeyAlgoECDSA256, KeyAlgoECDSA256, `ssh: invalid host key type "ecdsa-sha2-nistp256-cert-v01@openssh.com", expected "ecdsa-sha2-nistp256"`},
 	} {
 		key := testSigners[tt.key].PublicKey()
 		s, ok := testSigners[tt.key].(AlgorithmSigner)
