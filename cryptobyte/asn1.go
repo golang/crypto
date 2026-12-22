@@ -193,7 +193,20 @@ func (b *Builder) AddASN1ObjectIdentifier(oid encoding_asn1.ObjectIdentifier) {
 }
 
 func (b *Builder) AddASN1Boolean(v bool) {
-	b.AddASN1(asn1.BOOLEAN, func(b *Builder) {
+	b.AddASN1BooleanWithTag(v, asn1.BOOLEAN)
+}
+
+// AddASN1BooleanWithTag appends a DER-encoded ASN.1 BOOLEAN with the
+// given primitive tag.
+func (b *Builder) AddASN1BooleanWithTag(v bool, tag asn1.Tag) {
+	if b.err != nil {
+		return
+	}
+	if tag == tag.Constructed() {
+		b.err = fmt.Errorf("cryptobyte: BOOLEAN requires a primitive tag: 0x%x", tag)
+		return
+	}
+	b.AddASN1(tag, func(b *Builder) {
 		if v {
 			b.AddUint8(0xff)
 		} else {
@@ -247,8 +260,15 @@ func (b *Builder) AddASN1(tag asn1.Tag, f BuilderContinuation) {
 // representation into out and advances. It reports whether the read
 // was successful.
 func (s *String) ReadASN1Boolean(out *bool) bool {
+	return s.ReadASN1BooleanWithTag(out, asn1.BOOLEAN)
+}
+
+// ReadASN1BooleanWithTag decodes a DER-encoded ASN.1 BOOLEAN with the
+// given primitive tag into out and advances. It reports whether the read
+// was successful.
+func (s *String) ReadASN1BooleanWithTag(out *bool, tag asn1.Tag) bool {
 	var bytes String
-	if !s.ReadASN1(&bytes, asn1.BOOLEAN) || len(bytes) != 1 {
+	if tag == tag.Constructed() || !s.ReadASN1(&bytes, tag) || len(bytes) != 1 {
 		return false
 	}
 
@@ -750,6 +770,21 @@ func (s *String) ReadOptionalASN1Boolean(out *bool, tag asn1.Tag, defaultValue b
 	}
 
 	return child.ReadASN1Boolean(out)
+}
+
+// ReadOptionalASN1BooleanWithTag reads an optional DER-encoded ASN.1
+// BOOLEAN with the given primitive tag into out and advances. If the next
+// element does not match tag, it sets out to defaultValue and leaves the
+// input unchanged. It reports whether the read was successful.
+func (s *String) ReadOptionalASN1BooleanWithTag(out *bool, tag asn1.Tag, defaultValue bool) bool {
+	if tag == tag.Constructed() {
+		return false
+	}
+	if !s.PeekASN1Tag(tag) {
+		*out = defaultValue
+		return true
+	}
+	return s.ReadASN1BooleanWithTag(out, tag)
 }
 
 func (s *String) readASN1(out *String, outTag *asn1.Tag, skipHeader bool) bool {
