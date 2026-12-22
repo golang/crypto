@@ -7,9 +7,12 @@ package agent
 import (
 	"crypto"
 	"crypto/dsa"
+	"crypto/ecdsa"
 	"crypto/rand"
+	"crypto/rsa"
 	"fmt"
 	"io"
+	"math/big"
 	pseudorand "math/rand"
 	"reflect"
 	"strings"
@@ -417,5 +420,159 @@ func TestParseEd25519KeyShortPanic(t *testing.T) {
 	}
 	if len(keys) != 0 {
 		t.Error("short ed25519 key was accepted into keyring")
+	}
+}
+
+// signedTestCert returns the wire format of a certificate for pub, signed by
+// the test CA.
+func signedTestCert(t *testing.T, pub ssh.PublicKey) []byte {
+	t.Helper()
+	cert := &ssh.Certificate{
+		ValidPrincipals: []string{"gopher"},
+		Key:             pub,
+		CertType:        ssh.UserCert,
+		ValidBefore:     ssh.CertTimeInfinity,
+		SignatureKey:    testPublicKeys["rsa"],
+	}
+	if err := cert.SignCert(rand.Reader, testSigners["rsa"]); err != nil {
+		t.Fatalf("SignCert: %v", err)
+	}
+	return cert.Marshal()
+}
+
+func TestParseRSAKeyValidation(t *testing.T) {
+	key := testPrivateKeys["rsa"].(*rsa.PrivateKey)
+	other := testPrivateKeys["rsa-openssh-format"].(*rsa.PrivateKey)
+	huge := new(big.Int).Lsh(big.NewInt(1), 1<<20)
+
+	tests := []struct {
+		name string
+		// edit modifies a message describing a valid key.
+		edit    func(m *rsaKeyMsg)
+		wantErr bool
+	}{
+		{"valid", func(m *rsaKeyMsg) {}, false},
+		{"P is one", func(m *rsaKeyMsg) {
+			m.P, m.Q = big.NewInt(1), new(big.Int).Set(m.N)
+		}, true},
+		{"N is not P*Q", func(m *rsaKeyMsg) { m.N = new(big.Int).Add(m.N, big.NewInt(2)) }, true},
+		{"mismatched D", func(m *rsaKeyMsg) { m.D = other.D }, true},
+		{"D is zero", func(m *rsaKeyMsg) { m.D = new(big.Int) }, true},
+		{"D exceeds N", func(m *rsaKeyMsg) { m.D = huge }, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := rsaKeyMsg{
+				Type:     ssh.KeyAlgoRSA,
+				N:        new(big.Int).Set(key.N),
+				E:        big.NewInt(int64(key.E)),
+				D:        new(big.Int).Set(key.D),
+				Iqmp:     key.Precomputed.Qinv,
+				P:        key.Primes[0],
+				Q:        key.Primes[1],
+				Comments: "test",
+			}
+			tt.edit(&m)
+			_, err := parseRSAKey(ssh.Marshal(m))
+			if (err != nil) != tt.wantErr {
+				t.Errorf("parseRSAKey: err = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseRSACertValidation(t *testing.T) {
+	key := testPrivateKeys["rsa"].(*rsa.PrivateKey)
+	other := testPrivateKeys["rsa-openssh-format"].(*rsa.PrivateKey)
+	certBytes := signedTestCert(t, testPublicKeys["rsa"])
+
+	tests := []struct {
+		name      string
+		certBytes []byte
+		edit      func(m *rsaCertMsg)
+		wantErr   bool
+	}{
+		{"valid", certBytes, func(m *rsaCertMsg) {}, false},
+		{"P is one", certBytes, func(m *rsaCertMsg) {
+			m.P, m.Q = big.NewInt(1), big.NewInt(15)
+		}, true},
+		{"private key of another RSA key", certBytes, func(m *rsaCertMsg) {
+			m.D, m.P, m.Q = other.D, other.Primes[0], other.Primes[1]
+		}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := rsaCertMsg{
+				Type:      ssh.CertAlgoRSAv01,
+				CertBytes: tt.certBytes,
+				D:         new(big.Int).Set(key.D),
+				Iqmp:      key.Precomputed.Qinv,
+				P:         key.Primes[0],
+				Q:         key.Primes[1],
+				Comments:  "test",
+			}
+			tt.edit(&m)
+			_, err := parseRSACert(ssh.Marshal(m))
+			if (err != nil) != tt.wantErr {
+				t.Errorf("parseRSACert: err = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseECDSAKeyValidation(t *testing.T) {
+	for _, name := range []string{"ecdsap256", "ecdsap384", "ecdsap521"} {
+		t.Run(name, func(t *testing.T) {
+			key := testPrivateKeys[name].(*ecdsa.PrivateKey)
+			pub, err := key.PublicKey.ECDH()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sshPub, err := ssh.NewPublicKey(&key.PublicKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			curve := strings.TrimPrefix(sshPub.Type(), "ecdsa-sha2-")
+			n := key.Curve.Params().N
+			certBytes := signedTestCert(t, sshPub)
+
+			tests := []struct {
+				name    string
+				d       *big.Int
+				wantErr bool
+			}{
+				{"valid", key.D, false},
+				{"zero", new(big.Int), true},
+				{"negative", new(big.Int).Neg(key.D), true},
+				{"order", n, true},
+				{"above order", new(big.Int).Add(key.D, n), true},
+				{"huge", new(big.Int).Lsh(big.NewInt(1), 1<<20), true},
+				{"does not match public key", new(big.Int).Add(key.D, big.NewInt(1)), true},
+			}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					_, err := parseECDSAKey(ssh.Marshal(ecdsaKeyMsg{
+						Type:     sshPub.Type(),
+						Curve:    curve,
+						KeyBytes: pub.Bytes(),
+						D:        tt.d,
+						Comments: "test",
+					}))
+					if (err != nil) != tt.wantErr {
+						t.Errorf("parseECDSAKey: err = %v, wantErr %v", err, tt.wantErr)
+					}
+
+					_, err = parseECDSACert(ssh.Marshal(ecdsaCertMsg{
+						Type:      sshPub.Type() + "-cert-v01@openssh.com",
+						CertBytes: certBytes,
+						D:         tt.d,
+						Comments:  "test",
+					}))
+					if (err != nil) != tt.wantErr {
+						t.Errorf("parseECDSACert: err = %v, wantErr %v", err, tt.wantErr)
+					}
+				})
+			}
+		})
 	}
 }
