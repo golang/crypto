@@ -81,7 +81,10 @@ func NewClientConn(c net.Conn, addr string, config *ClientConfig) (Conn, <-chan 
 	}
 	if len(fullConf.HostKeyAlgorithms) > 0 {
 		algos := slices.DeleteFunc(slices.Clone(fullConf.HostKeyAlgorithms), func(algo string) bool {
-			return keyFormatForAlgorithm(algo) == ""
+			// WebAuthn signatures are made by a web browser on behalf of a
+			// user. They can't authenticate a host, although the WebAuthn
+			// algorithms have a key format.
+			return keyFormatForAlgorithm(algo) == "" || isWebAuthnAlgo(algo)
 		})
 		if len(algos) == 0 {
 			c.Close()

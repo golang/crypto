@@ -922,6 +922,29 @@ func TestHostKeyAlgorithms(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no common algorithm for host key") {
 		t.Fatalf("NewClientConn with security key algorithms: got %v, want a negotiation error", err)
 	}
+
+	// WebAuthn signatures can't authenticate a host, so the WebAuthn
+	// algorithms are not host key algorithms.
+	c5, c6, err := netPipe()
+	if err != nil {
+		t.Fatalf("netPipe: %v", err)
+	}
+	defer c5.Close()
+	defer c6.Close()
+
+	wg.Add(1)
+	go func() {
+		NewServerConn(c5, serverConf)
+		wg.Done()
+	}()
+	clientConf.HostKeyAlgorithms = []string{
+		KeyAlgoWebAuthnSKECDSA256, KeyAlgoWebAuthnSKECDSA384,
+		CertAlgoWebAuthnSKECDSA256v01, CertAlgoWebAuthnSKECDSA384v01,
+	}
+	_, _, _, err = NewClientConn(c6, "", clientConf)
+	if err == nil || !strings.Contains(err.Error(), "no supported host key algorithms") {
+		t.Fatalf("NewClientConn with WebAuthn algorithms: got %v, want no supported host key algorithms", err)
+	}
 }
 
 func TestServerClientAuthCallback(t *testing.T) {

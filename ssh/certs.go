@@ -30,6 +30,7 @@ const (
 	CertAlgoECDSA384v01    = "ecdsa-sha2-nistp384-cert-v01@openssh.com"
 	CertAlgoECDSA521v01    = "ecdsa-sha2-nistp521-cert-v01@openssh.com"
 	CertAlgoSKECDSA256v01  = "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com"
+	CertAlgoSKECDSA384v01  = "sk-ecdsa-sha2-nistp384-cert-v01@openssh.com"
 	CertAlgoED25519v01     = "ssh-ed25519-cert-v01@openssh.com"
 	CertAlgoSKED25519v01   = "sk-ssh-ed25519-cert-v01@openssh.com"
 
@@ -51,6 +52,18 @@ const (
 	// ClientConfig.HostKeyAlgorithms.
 	CertAlgoRSASHA256v01 = "rsa-sha2-256-cert-v01@openssh.com"
 	CertAlgoRSASHA512v01 = "rsa-sha2-512-cert-v01@openssh.com"
+
+	// CertAlgoWebAuthnSKECDSA256v01 and CertAlgoWebAuthnSKECDSA384v01 are
+	// only public key algorithms, not certificate formats, so they can't
+	// appear as a Certificate.Type (or PublicKey.Type). The corresponding
+	// Certificate.Type (and PublicKey.Type) is CertAlgoSKECDSA256v01 and
+	// CertAlgoSKECDSA384v01, respectively. They select the WebAuthn
+	// signature algorithms KeyAlgoWebAuthnSKECDSA256 and
+	// KeyAlgoWebAuthnSKECDSA384 for a security key certificate. This package
+	// accepts them for public key authentication on the server side, but
+	// doesn't produce such signatures.
+	CertAlgoWebAuthnSKECDSA256v01 = "webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com"
+	CertAlgoWebAuthnSKECDSA384v01 = "webauthn-sk-ecdsa-sha2-nistp384-cert-v01@openssh.com"
 )
 
 const (
@@ -527,19 +540,22 @@ func (c *Certificate) SignCert(rand io.Reader, authority Signer) error {
 //
 // This map must be kept in sync with the one in agent/client.go.
 var certKeyAlgoNames = map[string]string{
-	CertAlgoRSAv01:         KeyAlgoRSA,
-	CertAlgoRSASHA256v01:   KeyAlgoRSASHA256,
-	CertAlgoRSASHA512v01:   KeyAlgoRSASHA512,
-	CertAlgoECDSA256v01:    KeyAlgoECDSA256,
-	CertAlgoECDSA384v01:    KeyAlgoECDSA384,
-	CertAlgoECDSA521v01:    KeyAlgoECDSA521,
-	CertAlgoSKECDSA256v01:  KeyAlgoSKECDSA256,
-	CertAlgoED25519v01:     KeyAlgoED25519,
-	CertAlgoSKED25519v01:   KeyAlgoSKED25519,
-	CertAlgoMLDSA44v01Go:   KeyAlgoMLDSA44,
-	CertAlgoMLDSA65v01Go:   KeyAlgoMLDSA65,
-	CertAlgoMLDSA87v01Go:   KeyAlgoMLDSA87,
-	CertAlgoMLDSA44Ed25519: KeyAlgoMLDSA44Ed25519,
+	CertAlgoRSAv01:                KeyAlgoRSA,
+	CertAlgoRSASHA256v01:          KeyAlgoRSASHA256,
+	CertAlgoRSASHA512v01:          KeyAlgoRSASHA512,
+	CertAlgoECDSA256v01:           KeyAlgoECDSA256,
+	CertAlgoECDSA384v01:           KeyAlgoECDSA384,
+	CertAlgoECDSA521v01:           KeyAlgoECDSA521,
+	CertAlgoSKECDSA256v01:         KeyAlgoSKECDSA256,
+	CertAlgoSKECDSA384v01:         KeyAlgoSKECDSA384,
+	CertAlgoWebAuthnSKECDSA256v01: KeyAlgoWebAuthnSKECDSA256,
+	CertAlgoWebAuthnSKECDSA384v01: KeyAlgoWebAuthnSKECDSA384,
+	CertAlgoED25519v01:            KeyAlgoED25519,
+	CertAlgoSKED25519v01:          KeyAlgoSKED25519,
+	CertAlgoMLDSA44v01Go:          KeyAlgoMLDSA44,
+	CertAlgoMLDSA65v01Go:          KeyAlgoMLDSA65,
+	CertAlgoMLDSA87v01Go:          KeyAlgoMLDSA87,
+	CertAlgoMLDSA44Ed25519:        KeyAlgoMLDSA44Ed25519,
 }
 
 // underlyingAlgo returns the signature algorithm associated with algo (which is
@@ -634,7 +650,9 @@ func parseSignatureBody(in []byte) (out *Signature, rest []byte, ok bool) {
 	}
 
 	switch out.Format {
-	case KeyAlgoSKECDSA256, CertAlgoSKECDSA256v01, KeyAlgoSKED25519, CertAlgoSKED25519v01:
+	case KeyAlgoSKECDSA256, KeyAlgoWebAuthnSKECDSA256, CertAlgoSKECDSA256v01, CertAlgoWebAuthnSKECDSA256v01,
+		KeyAlgoSKECDSA384, KeyAlgoWebAuthnSKECDSA384, CertAlgoSKECDSA384v01, CertAlgoWebAuthnSKECDSA384v01,
+		KeyAlgoSKED25519, CertAlgoSKED25519v01:
 		out.Rest = in
 		return out, nil, ok
 	}

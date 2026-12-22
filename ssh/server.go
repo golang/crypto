@@ -50,7 +50,8 @@ type Permissions struct {
 	//
 	// The one extension acted upon by this library is "no-touch-required",
 	// which applies only to security-key public keys
-	// (sk-ecdsa-sha2-nistp256@openssh.com and sk-ssh-ed25519@openssh.com).
+	// (sk-ecdsa-sha2-nistp256@openssh.com, sk-ecdsa-sha2-nistp384@openssh.com
+	// and sk-ssh-ed25519@openssh.com).
 	// When present, it waives the default requirement that SK signatures
 	// assert user presence (i.e. a physical touch of the authenticator)
 	// during signature verification.
@@ -573,8 +574,17 @@ func isAlgoCompatible(algo, sigFormat string) bool {
 	if isRSA(algo) && isRSA(sigFormat) {
 		return true
 	}
-	// Standard case: the underlying algorithm must match the signature format.
-	return underlyingAlgo(algo) == sigFormat
+	// Similarly, the signature format can be
+	// webauthn-sk-ecdsa-sha2-nistp256@openssh.com for the algorithm
+	// sk-ecdsa-sha2-nistp256@openssh.com, and vice versa, and likewise for
+	// their certificate forms and for nistp384.
+	//
+	// Otherwise the underlying algorithm must match the signature format.
+	// Both cases are covered by requiring that they correspond to the same
+	// key format. The signature format is not stripped of its certificate
+	// type: a certificate algorithm is not a signature format.
+	keyFormat := keyFormatForAlgorithm(underlyingAlgo(algo))
+	return keyFormat != "" && keyFormat == keyFormatForAlgorithm(sigFormat)
 }
 
 // ServerAuthError represents server authentication errors and is
@@ -869,7 +879,7 @@ userAuthLoop:
 				// ssh-rsa-cert-v01@openssh.com algorithm with ssh-rsa public
 				// key type. The algorithm and public key type must be
 				// consistent: both must be certificate algorithms, or neither.
-				if !slices.Contains(algorithmsForKeyFormat(pubKey.Type()), algo) {
+				if keyFormatForAlgorithm(algo) != pubKey.Type() {
 					authErr = fmt.Errorf("ssh: public key type %q not compatible with selected algorithm %q",
 						pubKey.Type(), algo)
 					break
