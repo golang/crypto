@@ -205,9 +205,9 @@ var (
 		KeyAlgoED25519,
 		KeyAlgoSKED25519,
 		KeyAlgoSKECDSA256,
-		SigAlgoWebAuthnSKECDSA256,
+		KeyAlgoWebAuthnSKECDSA256,
 		KeyAlgoSKECDSA384,
-		SigAlgoWebAuthnSKECDSA384,
+		KeyAlgoWebAuthnSKECDSA384,
 		KeyAlgoECDSA256,
 		KeyAlgoECDSA384,
 		KeyAlgoECDSA521,
@@ -222,9 +222,9 @@ var (
 		KeyAlgoED25519,
 		KeyAlgoSKED25519,
 		KeyAlgoSKECDSA256,
-		SigAlgoWebAuthnSKECDSA256,
+		KeyAlgoWebAuthnSKECDSA256,
 		KeyAlgoSKECDSA384,
-		SigAlgoWebAuthnSKECDSA384,
+		KeyAlgoWebAuthnSKECDSA384,
 		KeyAlgoECDSA256,
 		KeyAlgoECDSA384,
 		KeyAlgoECDSA521,
@@ -290,9 +290,9 @@ func init() {
 
 func hashFunc(format string) (crypto.Hash, error) {
 	switch format {
-	case KeyAlgoRSASHA256, KeyAlgoECDSA256, KeyAlgoSKED25519, KeyAlgoSKECDSA256, SigAlgoWebAuthnSKECDSA256:
+	case KeyAlgoRSASHA256, KeyAlgoECDSA256, KeyAlgoSKED25519, KeyAlgoSKECDSA256, KeyAlgoWebAuthnSKECDSA256:
 		return crypto.SHA256, nil
-	case KeyAlgoECDSA384, KeyAlgoSKECDSA384, SigAlgoWebAuthnSKECDSA384:
+	case KeyAlgoECDSA384, KeyAlgoSKECDSA384, KeyAlgoWebAuthnSKECDSA384:
 		// For the SK algorithms, this is the hash used by the ECDSA
 		// signature over the authenticator data. The application and
 		// message digests in the authenticator data always use SHA-256.
@@ -370,9 +370,9 @@ func keyFormatForAlgorithm(sigAlgo string) string {
 	// package. The algorithms are deliberately not returned by
 	// algorithmsForKeyFormat, since a generic AlgorithmSigner for an SK key
 	// can't be assumed to produce WebAuthn signatures.
-	case KeyAlgoSKECDSA256, SigAlgoWebAuthnSKECDSA256:
+	case KeyAlgoSKECDSA256, KeyAlgoWebAuthnSKECDSA256:
 		return KeyAlgoSKECDSA256
-	case KeyAlgoSKECDSA384, SigAlgoWebAuthnSKECDSA384:
+	case KeyAlgoSKECDSA384, KeyAlgoWebAuthnSKECDSA384:
 		return KeyAlgoSKECDSA384
 	case CertAlgoSKECDSA256v01, CertAlgoWebAuthnSKECDSA256v01:
 		return CertAlgoSKECDSA256v01
@@ -410,7 +410,7 @@ func keyFormatForAlgorithm(sigAlgo string) string {
 // including certificate algorithms.
 func isWebAuthnAlgo(algo string) bool {
 	switch underlyingAlgo(algo) {
-	case SigAlgoWebAuthnSKECDSA256, SigAlgoWebAuthnSKECDSA384:
+	case KeyAlgoWebAuthnSKECDSA256, KeyAlgoWebAuthnSKECDSA384:
 		return true
 	}
 	return false

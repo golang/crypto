@@ -72,7 +72,7 @@ func TestParsePublicKeyWithSigningAlgoAsKeyFormat(t *testing.T) {
 	}
 
 	for _, algo := range []string{
-		SigAlgoWebAuthnSKECDSA256, SigAlgoWebAuthnSKECDSA384,
+		KeyAlgoWebAuthnSKECDSA256, KeyAlgoWebAuthnSKECDSA384,
 		CertAlgoWebAuthnSKECDSA256v01, CertAlgoWebAuthnSKECDSA384v01,
 	} {
 		_, _, err = parsePubKey(nil, algo)

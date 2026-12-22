@@ -1945,16 +1945,16 @@ func TestCompatibleAlgoAndSignatures(t *testing.T) {
 		},
 		{
 			KeyAlgoSKECDSA256,
-			SigAlgoWebAuthnSKECDSA256,
+			KeyAlgoWebAuthnSKECDSA256,
 			true,
 		},
 		{
-			SigAlgoWebAuthnSKECDSA256,
-			SigAlgoWebAuthnSKECDSA256,
+			KeyAlgoWebAuthnSKECDSA256,
+			KeyAlgoWebAuthnSKECDSA256,
 			true,
 		},
 		{
-			SigAlgoWebAuthnSKECDSA256,
+			KeyAlgoWebAuthnSKECDSA256,
 			KeyAlgoSKECDSA256,
 			true,
 		},
@@ -1965,7 +1965,7 @@ func TestCompatibleAlgoAndSignatures(t *testing.T) {
 		},
 		{
 			CertAlgoSKECDSA256v01,
-			SigAlgoWebAuthnSKECDSA256,
+			KeyAlgoWebAuthnSKECDSA256,
 			true,
 		},
 		{
@@ -1975,22 +1975,22 @@ func TestCompatibleAlgoAndSignatures(t *testing.T) {
 		},
 		{
 			KeyAlgoSKECDSA384,
-			SigAlgoWebAuthnSKECDSA384,
+			KeyAlgoWebAuthnSKECDSA384,
 			true,
 		},
 		{
-			SigAlgoWebAuthnSKECDSA384,
-			KeyAlgoSKECDSA384,
-			true,
-		},
-		{
-			CertAlgoSKECDSA384v01,
+			KeyAlgoWebAuthnSKECDSA384,
 			KeyAlgoSKECDSA384,
 			true,
 		},
 		{
 			CertAlgoSKECDSA384v01,
-			SigAlgoWebAuthnSKECDSA384,
+			KeyAlgoSKECDSA384,
+			true,
+		},
+		{
+			CertAlgoSKECDSA384v01,
+			KeyAlgoWebAuthnSKECDSA384,
 			true,
 		},
 		{
@@ -2000,17 +2000,17 @@ func TestCompatibleAlgoAndSignatures(t *testing.T) {
 		},
 		{
 			KeyAlgoSKECDSA256,
-			SigAlgoWebAuthnSKECDSA384,
+			KeyAlgoWebAuthnSKECDSA384,
 			false,
 		},
 		{
 			KeyAlgoSKECDSA384,
-			SigAlgoWebAuthnSKECDSA256,
+			KeyAlgoWebAuthnSKECDSA256,
 			false,
 		},
 		{
 			CertAlgoSKECDSA384v01,
-			SigAlgoWebAuthnSKECDSA256,
+			KeyAlgoWebAuthnSKECDSA256,
 			false,
 		},
 		{
@@ -2020,17 +2020,17 @@ func TestCompatibleAlgoAndSignatures(t *testing.T) {
 		},
 		{
 			KeyAlgoSKED25519,
-			SigAlgoWebAuthnSKECDSA256,
+			KeyAlgoWebAuthnSKECDSA256,
 			false,
 		},
 		{
 			CertAlgoSKED25519v01,
-			SigAlgoWebAuthnSKECDSA256,
+			KeyAlgoWebAuthnSKECDSA256,
 			false,
 		},
 		{
 			CertAlgoWebAuthnSKECDSA256v01,
-			SigAlgoWebAuthnSKECDSA256,
+			KeyAlgoWebAuthnSKECDSA256,
 			true,
 		},
 		{
@@ -2040,7 +2040,7 @@ func TestCompatibleAlgoAndSignatures(t *testing.T) {
 		},
 		{
 			CertAlgoWebAuthnSKECDSA384v01,
-			SigAlgoWebAuthnSKECDSA384,
+			KeyAlgoWebAuthnSKECDSA384,
 			true,
 		},
 		{
@@ -2050,7 +2050,7 @@ func TestCompatibleAlgoAndSignatures(t *testing.T) {
 		},
 		{
 			CertAlgoWebAuthnSKECDSA256v01,
-			SigAlgoWebAuthnSKECDSA384,
+			KeyAlgoWebAuthnSKECDSA384,
 			false,
 		},
 		{
@@ -2095,7 +2095,7 @@ func TestCompatibleAlgoAndSignatures(t *testing.T) {
 			false,
 		},
 		{
-			SigAlgoWebAuthnSKECDSA256,
+			KeyAlgoWebAuthnSKECDSA256,
 			CertAlgoWebAuthnSKECDSA256v01,
 			false,
 		},

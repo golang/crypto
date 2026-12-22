@@ -938,7 +938,7 @@ func TestHostKeyAlgorithms(t *testing.T) {
 		wg.Done()
 	}()
 	clientConf.HostKeyAlgorithms = []string{
-		SigAlgoWebAuthnSKECDSA256, SigAlgoWebAuthnSKECDSA384,
+		KeyAlgoWebAuthnSKECDSA256, KeyAlgoWebAuthnSKECDSA384,
 		CertAlgoWebAuthnSKECDSA256v01, CertAlgoWebAuthnSKECDSA384v01,
 	}
 	_, _, _, err = NewClientConn(c6, "", clientConf)

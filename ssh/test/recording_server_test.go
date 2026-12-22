@@ -222,7 +222,7 @@ func removeUnusedPubKeyAuthAlgos(algos []string) []string {
 	return slices.DeleteFunc(algos, func(algo string) bool {
 		switch algo {
 		case ssh.KeyAlgoMLDSA44, ssh.KeyAlgoMLDSA65, ssh.KeyAlgoMLDSA87, ssh.KeyAlgoMLDSA44Ed25519,
-			ssh.SigAlgoWebAuthnSKECDSA256, ssh.KeyAlgoSKECDSA384, ssh.SigAlgoWebAuthnSKECDSA384:
+			ssh.KeyAlgoWebAuthnSKECDSA256, ssh.KeyAlgoSKECDSA384, ssh.KeyAlgoWebAuthnSKECDSA384:
 			return true
 		}
 		return false

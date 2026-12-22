@@ -58,8 +58,8 @@ const (
 	// appear as a Certificate.Type (or PublicKey.Type). The corresponding
 	// Certificate.Type (and PublicKey.Type) is CertAlgoSKECDSA256v01 and
 	// CertAlgoSKECDSA384v01, respectively. They select the WebAuthn
-	// signature algorithms SigAlgoWebAuthnSKECDSA256 and
-	// SigAlgoWebAuthnSKECDSA384 for a security key certificate. This package
+	// signature algorithms KeyAlgoWebAuthnSKECDSA256 and
+	// KeyAlgoWebAuthnSKECDSA384 for a security key certificate. This package
 	// accepts them for public key authentication on the server side, but
 	// doesn't produce such signatures.
 	CertAlgoWebAuthnSKECDSA256v01 = "webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com"
@@ -548,8 +548,8 @@ var certKeyAlgoNames = map[string]string{
 	CertAlgoECDSA521v01:           KeyAlgoECDSA521,
 	CertAlgoSKECDSA256v01:         KeyAlgoSKECDSA256,
 	CertAlgoSKECDSA384v01:         KeyAlgoSKECDSA384,
-	CertAlgoWebAuthnSKECDSA256v01: SigAlgoWebAuthnSKECDSA256,
-	CertAlgoWebAuthnSKECDSA384v01: SigAlgoWebAuthnSKECDSA384,
+	CertAlgoWebAuthnSKECDSA256v01: KeyAlgoWebAuthnSKECDSA256,
+	CertAlgoWebAuthnSKECDSA384v01: KeyAlgoWebAuthnSKECDSA384,
 	CertAlgoED25519v01:            KeyAlgoED25519,
 	CertAlgoSKED25519v01:          KeyAlgoSKED25519,
 	CertAlgoMLDSA44v01Go:          KeyAlgoMLDSA44,
@@ -650,8 +650,8 @@ func parseSignatureBody(in []byte) (out *Signature, rest []byte, ok bool) {
 	}
 
 	switch out.Format {
-	case KeyAlgoSKECDSA256, SigAlgoWebAuthnSKECDSA256, CertAlgoSKECDSA256v01, CertAlgoWebAuthnSKECDSA256v01,
-		KeyAlgoSKECDSA384, SigAlgoWebAuthnSKECDSA384, CertAlgoSKECDSA384v01, CertAlgoWebAuthnSKECDSA384v01,
+	case KeyAlgoSKECDSA256, KeyAlgoWebAuthnSKECDSA256, CertAlgoSKECDSA256v01, CertAlgoWebAuthnSKECDSA256v01,
+		KeyAlgoSKECDSA384, KeyAlgoWebAuthnSKECDSA384, CertAlgoSKECDSA384v01, CertAlgoWebAuthnSKECDSA384v01,
 		KeyAlgoSKED25519, CertAlgoSKED25519v01:
 		out.Rest = in
 		return out, nil, ok

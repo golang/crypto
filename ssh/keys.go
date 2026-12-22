@@ -66,14 +66,14 @@ const (
 	KeyAlgoRSASHA256 = "rsa-sha2-256"
 	KeyAlgoRSASHA512 = "rsa-sha2-512"
 
-	// SigAlgoWebAuthnSKECDSA256 and SigAlgoWebAuthnSKECDSA384 are only
-	// signature algorithms, not public key formats, so they can't appear as a
+	// KeyAlgoWebAuthnSKECDSA256 and KeyAlgoWebAuthnSKECDSA384 are only public
+	// key algorithms, not public key formats, so they can't appear as a
 	// PublicKey.Type. The corresponding PublicKey.Type is KeyAlgoSKECDSA256
 	// and KeyAlgoSKECDSA384, respectively. Such signatures are produced by a
 	// web browser using the WebAuthn API. This package can verify them but
 	// doesn't produce them. See openssh/PROTOCOL.u2f, 'webauthn signatures'.
-	SigAlgoWebAuthnSKECDSA256 = "webauthn-sk-ecdsa-sha2-nistp256@openssh.com"
-	SigAlgoWebAuthnSKECDSA384 = "webauthn-sk-ecdsa-sha2-nistp384@openssh.com"
+	KeyAlgoWebAuthnSKECDSA256 = "webauthn-sk-ecdsa-sha2-nistp256@openssh.com"
+	KeyAlgoWebAuthnSKECDSA384 = "webauthn-sk-ecdsa-sha2-nistp384@openssh.com"
 )
 
 const (
@@ -926,7 +926,7 @@ func (k *skECDSAPublicKey) Verify(data []byte, sig *Signature) error {
 			return err
 		}
 		flags, counter, message = skf.Flags, skf.Counter, data
-	case SigAlgoWebAuthnSKECDSA256, SigAlgoWebAuthnSKECDSA384:
+	case KeyAlgoWebAuthnSKECDSA256, KeyAlgoWebAuthnSKECDSA384:
 		var waf webAuthnSKFields
 		if err := Unmarshal(sig.Rest, &waf); err != nil {
 			return err
