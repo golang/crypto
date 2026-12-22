@@ -59,6 +59,10 @@ const (
 	// of [SSH-COMPOSITE-SIGS].
 	KeyAlgoMLDSA44Ed25519 = "ssh-mldsa44-ed25519"
 
+	// KeyAlgoMLDSA87P384 is the ML-DSA-87 and ECDSA P-384 composite algorithm
+	// of [SSH-COMPOSITE-SIGS].
+	KeyAlgoMLDSA87P384 = "ssh-mldsa87-p384"
+
 	// KeyAlgoRSASHA256 and KeyAlgoRSASHA512 are only public key algorithms, not
 	// public key formats, so they can't appear as a PublicKey.Type. The
 	// corresponding PublicKey.Type is KeyAlgoRSA. See RFC 8332, Section 2.
@@ -91,10 +95,10 @@ func parsePubKey(in []byte, algo string) (pubKey PublicKey, rest []byte, err err
 		return parseSKEd25519(in)
 	case KeyAlgoMLDSA44, KeyAlgoMLDSA65, KeyAlgoMLDSA87:
 		return parseMLDSA(in, algo)
-	case KeyAlgoMLDSA44Ed25519:
+	case KeyAlgoMLDSA44Ed25519, KeyAlgoMLDSA87P384:
 		return parseComposite(in, algo)
 	case CertAlgoRSAv01, CertAlgoECDSA256v01, CertAlgoECDSA384v01, CertAlgoECDSA521v01, CertAlgoSKECDSA256v01, CertAlgoED25519v01, CertAlgoSKED25519v01,
-		CertAlgoMLDSA44v01Go, CertAlgoMLDSA65v01Go, CertAlgoMLDSA87v01Go, CertAlgoMLDSA44Ed25519:
+		CertAlgoMLDSA44v01Go, CertAlgoMLDSA65v01Go, CertAlgoMLDSA87v01Go, CertAlgoMLDSA44Ed25519, CertAlgoMLDSA87P384:
 		cert, err := parseCert(in, certKeyAlgoNames[algo])
 		if err != nil {
 			return nil, nil, err
@@ -1591,7 +1595,7 @@ func parseOpenSSHPrivateKey(key []byte, decrypt openSSHDecryptFunc) (crypto.Priv
 			},
 			D: key.D,
 		}, nil
-	case KeyAlgoMLDSA44Ed25519:
+	case KeyAlgoMLDSA44Ed25519, KeyAlgoMLDSA87P384:
 		return parseOpenSSHCompositePrivateKey(pk1.Keytype, pk1.Rest)
 	default:
 		return nil, errors.New("ssh: unhandled key type")
