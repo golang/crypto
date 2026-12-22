@@ -178,7 +178,7 @@ func TestCompositeUnsupportedPrivateKey(t *testing.T) {
 		CipherName:   "none",
 		KdfName:      "none",
 		NumKeys:      1,
-		PrivKeyBlock: Marshal(pk1),
+		PrivKeyBlock: generateOpenSSHPadding(Marshal(pk1), 8),
 	})...)
 	if _, err := parseOpenSSHPrivateKey(key, unencryptedOpenSSHKey); !errors.Is(err, errors.ErrUnsupported) {
 		t.Errorf("parseOpenSSHPrivateKey: got %v, want %v", err, errors.ErrUnsupported)

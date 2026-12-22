@@ -767,6 +767,256 @@ func TestMarshalPrivateKeyWithPassphrase(t *testing.T) {
 	}
 }
 
+func craftOpenSSHPrivateKey(t *testing.T, keyType string, fields any, envelope any) []byte {
+	t.Helper()
+	pub, err := NewPublicKey(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := Marshal(openSSHPrivateKey{
+		Check1:  1,
+		Check2:  1,
+		Keytype: keyType,
+		Rest:    Marshal(fields),
+	})
+	for i := 0; len(block)%8 != 0; i++ {
+		block = append(block, byte(i+1))
+	}
+	w := openSSHEncryptedPrivateKey{
+		CipherName:   "none",
+		KdfName:      "none",
+		NumKeys:      1,
+		PubKey:       pub.Marshal(),
+		PrivKeyBlock: block,
+	}
+	return pem.EncodeToMemory(&pem.Block{
+		Type:  "OPENSSH PRIVATE KEY",
+		Bytes: append([]byte(privateKeyAuthMagic), Marshal(w)...),
+	})
+}
+
+func TestParseOpenSSHPrivateKeyMalformed(t *testing.T) {
+	passphrase := []byte("test-passphrase")
+	edKey := testPrivateKeys["ed25519"].(*ed25519.PrivateKey)
+	_, otherEdKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecKey := testPrivateKeys["ecdsap256"].(*ecdsa.PrivateKey)
+	ec384Key := testPrivateKeys["ecdsap384"].(*ecdsa.PrivateKey)
+	rsaKey := testPrivateKeys["rsa"].(*rsa.PrivateKey)
+
+	// mutate marshals edKey, unencrypted if passphrase is nil, and lets f
+	// change the decoded file before encoding it again.
+	mutate := func(t *testing.T, passphrase []byte, f func(w *openSSHEncryptedPrivateKey)) []byte {
+		var block *pem.Block
+		var err error
+		if passphrase == nil {
+			block, err = MarshalPrivateKey(edKey, "")
+		} else {
+			block, err = MarshalPrivateKeyWithPassphrase(edKey, "", passphrase)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var w openSSHEncryptedPrivateKey
+		if err := Unmarshal(block.Bytes[len(privateKeyAuthMagic):], &w); err != nil {
+			t.Fatal(err)
+		}
+		f(&w)
+		return pem.EncodeToMemory(&pem.Block{
+			Type:  block.Type,
+			Bytes: append([]byte(privateKeyAuthMagic), Marshal(w)...),
+		})
+	}
+	// An Ed25519 key with an empty comment always has a non-empty padding,
+	// so the padding bytes left after dropping the last one are still valid.
+	truncate := func(w *openSSHEncryptedPrivateKey) {
+		w.PrivKeyBlock = w.PrivKeyBlock[:len(w.PrivKeyBlock)-1]
+	}
+	edFields := func(pub []byte) openSSHEd25519PrivateKey {
+		return openSSHEd25519PrivateKey{Pub: pub, Priv: *edKey}
+	}
+	edPub := []byte((*edKey)[ed25519.SeedSize:])
+	ecFields := func(curve string, k *ecdsa.PrivateKey, x, y, d *big.Int) openSSHECDSAPrivateKey {
+		return openSSHECDSAPrivateKey{Curve: curve, Pub: elliptic.Marshal(k.Curve, x, y), D: d}
+	}
+	params := ecKey.Curve.Params()
+	negGy := new(big.Int).Sub(params.P, params.Gy)
+	rsaFields := func(iqmp *big.Int) openSSHRSAPrivateKey {
+		return openSSHRSAPrivateKey{
+			N: rsaKey.N, E: big.NewInt(int64(rsaKey.E)), D: rsaKey.D,
+			Iqmp: iqmp, P: rsaKey.Primes[0], Q: rsaKey.Primes[1],
+		}
+	}
+
+	tests := []struct {
+		name       string
+		pem        func(t *testing.T) []byte
+		passphrase []byte
+		wantErr    string
+	}{
+		{
+			name:    "unencrypted truncated padding",
+			pem:     func(t *testing.T) []byte { return mutate(t, nil, truncate) },
+			wantErr: "not a multiple of the block size",
+		},
+		{
+			name:       "aes256-ctr truncated padding",
+			pem:        func(t *testing.T) []byte { return mutate(t, passphrase, truncate) },
+			passphrase: passphrase,
+			wantErr:    "not a multiple of the block size",
+		},
+		{
+			name: "aes256-cbc truncated padding",
+			pem: func(t *testing.T) []byte {
+				return mutate(t, passphrase, func(w *openSSHEncryptedPrivateKey) {
+					w.CipherName = "aes256-cbc"
+					truncate(w)
+				})
+			},
+			passphrase: passphrase,
+			wantErr:    "not a multiple of the block size",
+		},
+		{
+			name: "unknown cipher truncated padding",
+			pem: func(t *testing.T) []byte {
+				return mutate(t, passphrase, func(w *openSSHEncryptedPrivateKey) {
+					w.CipherName = "aes128-ctr"
+					truncate(w)
+				})
+			},
+			passphrase: passphrase,
+			wantErr:    "unknown cipher",
+		},
+		{
+			name: "unencrypted trailing data",
+			pem: func(t *testing.T) []byte {
+				return mutate(t, nil, func(w *openSSHEncryptedPrivateKey) { w.Rest = []byte{0} })
+			},
+			wantErr: "trailing data",
+		},
+		{
+			name: "aes256-ctr trailing data",
+			pem: func(t *testing.T) []byte {
+				return mutate(t, passphrase, func(w *openSSHEncryptedPrivateKey) { w.Rest = []byte{0} })
+			},
+			passphrase: passphrase,
+			wantErr:    "trailing data",
+		},
+		{
+			name: "unencrypted mismatched envelope public key",
+			pem: func(t *testing.T) []byte {
+				return craftOpenSSHPrivateKey(t, KeyAlgoED25519, edFields(edPub), otherEdKey.Public())
+			},
+			wantErr: "embedded public key does not match private key",
+		},
+		{
+			name: "aes256-ctr mismatched envelope public key",
+			pem: func(t *testing.T) []byte {
+				pub, err := NewPublicKey(otherEdKey.Public())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return mutate(t, passphrase, func(w *openSSHEncryptedPrivateKey) { w.PubKey = pub.Marshal() })
+			},
+			passphrase: passphrase,
+			wantErr:    "embedded public key does not match private key",
+		},
+		{
+			name: "ed25519 public key not matching private key",
+			pem: func(t *testing.T) []byte {
+				pub := bytes.Clone(edPub)
+				pub[0] ^= 1
+				return craftOpenSSHPrivateKey(t, KeyAlgoED25519, edFields(pub), edKey.Public())
+			},
+			wantErr: "public key does not match private key",
+		},
+		{
+			name: "ecdsa curve not matching key type",
+			pem: func(t *testing.T) []byte {
+				fields := ecFields("nistp384", ec384Key, ec384Key.X, ec384Key.Y, ec384Key.D)
+				return craftOpenSSHPrivateKey(t, KeyAlgoECDSA256, fields, &ec384Key.PublicKey)
+			},
+			wantErr: "does not match key type",
+		},
+		{
+			name: "ecdsa negative scalar",
+			pem: func(t *testing.T) []byte {
+				fields := ecFields("nistp256", ecKey, ecKey.X, ecKey.Y, new(big.Int).Neg(ecKey.D))
+				return craftOpenSSHPrivateKey(t, KeyAlgoECDSA256, fields, &ecKey.PublicKey)
+			},
+			wantErr: "scalar is out of range",
+		},
+		{
+			name: "ecdsa scalar one",
+			pem: func(t *testing.T) []byte {
+				fields := ecFields("nistp256", ecKey, params.Gx, params.Gy, big.NewInt(1))
+				pub := &ecdsa.PublicKey{Curve: ecKey.Curve, X: params.Gx, Y: params.Gy}
+				return craftOpenSSHPrivateKey(t, KeyAlgoECDSA256, fields, pub)
+			},
+			wantErr: "scalar is out of range",
+		},
+		{
+			name: "ecdsa scalar order minus one",
+			pem: func(t *testing.T) []byte {
+				d := new(big.Int).Sub(params.N, big.NewInt(1))
+				fields := ecFields("nistp256", ecKey, params.Gx, negGy, d)
+				pub := &ecdsa.PublicKey{Curve: ecKey.Curve, X: params.Gx, Y: negGy}
+				return craftOpenSSHPrivateKey(t, KeyAlgoECDSA256, fields, pub)
+			},
+			wantErr: "scalar is out of range",
+		},
+		{
+			name: "rsa CRT coefficient not less than p",
+			pem: func(t *testing.T) []byte {
+				iqmp := new(big.Int).Add(rsaKey.Precomputed.Qinv, rsaKey.Primes[0])
+				return craftOpenSSHPrivateKey(t, KeyAlgoRSA, rsaFields(iqmp), &rsaKey.PublicKey)
+			},
+			wantErr: "CRT coefficient out of range",
+		},
+		{
+			name: "rsa negative CRT coefficient",
+			pem: func(t *testing.T) []byte {
+				iqmp := new(big.Int).Neg(rsaKey.Precomputed.Qinv)
+				return craftOpenSSHPrivateKey(t, KeyAlgoRSA, rsaFields(iqmp), &rsaKey.PublicKey)
+			},
+			wantErr: "CRT coefficient out of range",
+		},
+		{
+			name: "rsa valid",
+			pem: func(t *testing.T) []byte {
+				return craftOpenSSHPrivateKey(t, KeyAlgoRSA, rsaFields(rsaKey.Precomputed.Qinv), &rsaKey.PublicKey)
+			},
+		},
+		{
+			name: "ecdsa valid",
+			pem: func(t *testing.T) []byte {
+				fields := ecFields("nistp256", ecKey, ecKey.X, ecKey.Y, ecKey.D)
+				return craftOpenSSHPrivateKey(t, KeyAlgoECDSA256, fields, &ecKey.PublicKey)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var err error
+			if tt.passphrase == nil {
+				_, err = ParseRawPrivateKey(tt.pem(t))
+			} else {
+				_, err = ParseRawPrivateKeyWithPassphrase(tt.pem(t), tt.passphrase)
+			}
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Errorf("unexpected error: %v", err)
+			case tt.wantErr != "" && err == nil:
+				t.Errorf("parsed a malformed private key, want error containing %q", tt.wantErr)
+			case tt.wantErr != "" && !strings.Contains(err.Error(), tt.wantErr):
+				t.Errorf("got error %q, want error containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 type testAuthResult struct {
 	pubKey   PublicKey
 	options  []string
