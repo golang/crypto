@@ -80,6 +80,11 @@ type handshakeTransport struct {
 	incoming  chan []byte
 	readError error
 
+	// closed is closed by Close. readLoop then drops packets instead of
+	// blocking on incoming, which nobody reads any more.
+	closed    chan struct{}
+	closeOnce sync.Once
+
 	mu sync.Mutex
 	// Condition for the above mutex. It is used to notify a completed key
 	// exchange or a write failure. Writes can wait for this condition while a
@@ -147,6 +152,7 @@ func newHandshakeTransport(conn keyingTransport, config *Config, clientVersion, 
 		serverVersion: serverVersion,
 		clientVersion: clientVersion,
 		incoming:      make(chan []byte, chanSize),
+		closed:        make(chan struct{}),
 		requestKex:    make(chan struct{}, 1),
 		startKex:      make(chan *pendingKex),
 		kexLoopDone:   make(chan struct{}),
@@ -254,7 +260,12 @@ func (t *handshakeTransport) readLoop() {
 		if !(t.sessionID == nil && t.strictMode) && (p[0] == msgIgnore || p[0] == msgDebug) {
 			continue
 		}
-		t.incoming <- p
+		select {
+		case t.incoming <- p:
+		case <-t.closed:
+			// Keep reading until the closed connection returns an
+			// error, so that readLoop exits.
+		}
 	}
 
 	// Stop writers too.
@@ -642,6 +653,8 @@ func (t *handshakeTransport) writePacket(p []byte) error {
 }
 
 func (t *handshakeTransport) Close() error {
+	t.closeOnce.Do(func() { close(t.closed) })
+
 	// Close the connection. This should cause the readLoop goroutine to wake up
 	// and close t.startKex, which will shut down kexLoop if running.
 	err := t.conn.Close()

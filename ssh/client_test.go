@@ -12,7 +12,9 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 )
 
 func TestClientVersion(t *testing.T) {
@@ -525,4 +527,121 @@ func TestCBCCiphers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// bufferedConn buffers the writes to a net.Pipe connection, so that both
+// ends can write at once as they can over TCP.
+type bufferedConn struct {
+	net.Conn
+	mu     sync.Mutex
+	closed bool
+	queue  chan []byte
+}
+
+func newBufferedConn(c net.Conn) *bufferedConn {
+	b := &bufferedConn{Conn: c, queue: make(chan []byte, 1024)}
+	go func() {
+		for p := range b.queue {
+			if _, err := b.Conn.Write(p); err != nil {
+				break
+			}
+		}
+		for range b.queue {
+		}
+	}()
+	return b
+}
+
+func (b *bufferedConn) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return 0, net.ErrClosed
+	}
+	b.queue <- bytes.Clone(p)
+	return len(p), nil
+}
+
+func (b *bufferedConn) Close() error {
+	b.mu.Lock()
+	if !b.closed {
+		b.closed = true
+		close(b.queue)
+	}
+	b.mu.Unlock()
+	return b.Conn.Close()
+}
+
+// TestNewClientConnFailureStopsHandshakeGoroutines checks that a failed
+// NewClientConn stops the transport's goroutines when more packets are
+// queued than the incoming channel holds. synctest.Test fails if any of
+// them are still blocked when the test function returns. See
+// go.dev/issue/84167.
+func TestNewClientConnFailureStopsHandshakeGoroutines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p1, p2 := net.Pipe()
+		c1, c2 := newBufferedConn(p1), newBufferedConn(p2)
+
+		serverDone := make(chan error, 1)
+		go func() {
+			serverDone <- func() error {
+				defer c2.Close()
+				v := []byte("SSH-2.0-Go-test-server")
+				clientVersion, err := exchangeVersions(c2, v)
+				if err != nil {
+					return err
+				}
+				conf := &ServerConfig{}
+				conf.AddHostKey(testSigners["ecdsa"])
+				conf.SetDefaults()
+				tr := newServerTransport(newTransport(c2, rand.Reader, false), clientVersion, v, conf)
+				defer tr.Close()
+				if err := tr.waitSession(); err != nil {
+					return err
+				}
+				if _, err := tr.readPacket(); err != nil { // ssh-userauth service request
+					return err
+				}
+				if err := tr.writePacket(Marshal(&serviceAcceptMsg{Service: serviceUserAuth})); err != nil {
+					return err
+				}
+				if _, err := tr.readPacket(); err != nil { // "none" userauth request
+					return err
+				}
+				if err := tr.writePacket(Marshal(&userAuthFailureMsg{Methods: []string{"password"}})); err != nil {
+					return err
+				}
+				// Send more packets than the client's incoming channel
+				// holds while the client is in its password callback.
+				for range chanSize + 1 {
+					if err := tr.writePacket(Marshal(&globalRequestMsg{Type: "test"})); err != nil {
+						return err
+					}
+				}
+				// The client gives up and closes the connection.
+				if _, err := tr.readPacket(); err == nil {
+					return errors.New("got a packet after the client gave up")
+				}
+				return nil
+			}()
+		}()
+
+		errGiveUp := errors.New("giving up")
+		conf := &ClientConfig{
+			User: "user",
+			Auth: []AuthMethod{PasswordCallback(func() (string, error) {
+				// Wait for the server's packets to fill the client's
+				// incoming channel.
+				synctest.Wait()
+				return "", errGiveUp
+			})},
+			HostKeyCallback: InsecureIgnoreHostKey(),
+		}
+		if _, _, _, err := NewClientConn(c1, "", conf); !errors.Is(err, errGiveUp) {
+			t.Fatalf("NewClientConn: got %v, want %v", err, errGiveUp)
+		}
+		if err := <-serverDone; err != nil {
+			t.Fatalf("server: %v", err)
+		}
+	})
 }
