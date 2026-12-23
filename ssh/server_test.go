@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"reflect"
@@ -1269,9 +1270,9 @@ func (s *skTestSigner) Sign(r io.Reader, data []byte) (*Signature, error) {
 
 // TestServerAuthSKUserPresence drives the full userAuthLoop with an SK
 // public-key client and verifies the server's wiring of the UP check
-// and its two opt-out paths: the per-key Permissions.Extensions route
-// and (via cert) the cert-level route. It also confirms that non-SK
-// clients are unaffected by the new code path.
+// and its opt-out through Permissions.Extensions. It also confirms that
+// non-SK clients are unaffected. See TestServerAuthSKCertUserPresence for
+// certificates.
 func TestServerAuthSKUserPresence(t *testing.T) {
 	userKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -1343,6 +1344,199 @@ func TestServerAuthSKUserPresence(t *testing.T) {
 			t.Errorf("plain RSA auth must still work: %v", err)
 		}
 	})
+}
+
+// signedPublicKeyAuth is an AuthMethod that sends a signed publickey request
+// without first asking the server whether the key is acceptable, so that the
+// server gets a signature for a key that PublicKeyCallback rejects.
+type signedPublicKeyAuth struct {
+	signer Signer
+}
+
+func (signedPublicKeyAuth) method() string { return "publickey" }
+
+func (a signedPublicKeyAuth) auth(session []byte, user string, c packetConn, rand io.Reader, _ map[string][]byte) (authResult, []string, error) {
+	pub := a.signer.PublicKey()
+	req := userAuthRequestMsg{User: user, Service: serviceSSH, Method: a.method()}
+	sig, err := a.signer.Sign(rand, buildDataSignedForAuth(session, req, pub.Type(), pub.Marshal()))
+	if err != nil {
+		return authFailure, nil, err
+	}
+	msg := publickeyAuthMsg{
+		User:     user,
+		Service:  serviceSSH,
+		Method:   a.method(),
+		HasSig:   true,
+		Algoname: pub.Type(),
+		PubKey:   pub.Marshal(),
+		Sig:      appendString(nil, string(Marshal(sig))),
+	}
+	if err := c.writePacket(Marshal(&msg)); err != nil {
+		return authFailure, nil, err
+	}
+	return handleAuthResponse(c)
+}
+
+// TestServerAuthSKCertUserPresence checks that the no-touch-required extension
+// of a certificate is only honored if PublicKeyCallback accepts the certificate
+// and returns the extension in its Permissions.
+func TestServerAuthSKCertUserPresence(t *testing.T) {
+	userKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skPub := &skECDSAPublicKey{application: "ssh:", PublicKey: userKey.PublicKey}
+	ca := testSigners["ed25519"]
+
+	newSigner := func(t *testing.T, ca Signer, flags byte, extensions map[string]string) Signer {
+		t.Helper()
+		cert := &Certificate{
+			Key:             skPub,
+			CertType:        UserCert,
+			ValidPrincipals: []string{"user"},
+			ValidBefore:     CertTimeInfinity,
+			Permissions:     Permissions{Extensions: extensions},
+		}
+		if err := cert.SignCert(rand.Reader, ca); err != nil {
+			t.Fatal(err)
+		}
+		signer, err := NewCertSigner(cert, &skTestSigner{priv: userKey, pub: skPub, flags: flags, application: "ssh:"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signer
+	}
+
+	checker := &CertChecker{
+		IsUserAuthority: func(auth PublicKey) bool {
+			return bytes.Equal(auth.Marshal(), ca.PublicKey().Marshal())
+		},
+	}
+	// checkCert validates the certificate, but doesn't return its Permissions.
+	checkCert := func(conn ConnMetadata, key PublicKey) (*Permissions, error) {
+		_, err := checker.Authenticate(conn, key)
+		return nil, err
+	}
+	// stripNoTouch validates the certificate and enforces user presence.
+	stripNoTouch := func(conn ConnMetadata, key PublicKey) (*Permissions, error) {
+		perms, err := checker.Authenticate(conn, key)
+		if err != nil {
+			return nil, err
+		}
+		extensions := maps.Clone(perms.Extensions)
+		delete(extensions, noTouchRequiredExtension)
+		return &Permissions{CriticalOptions: perms.CriticalOptions, Extensions: extensions}, nil
+	}
+	// unwrapKey trusts the key in the certificate without validating the
+	// certificate.
+	unwrapKey := func(conn ConnMetadata, key PublicKey) (*Permissions, error) {
+		if !bytes.Equal(key.(*Certificate).Key.Marshal(), skPub.Marshal()) {
+			return nil, errors.New("unknown key")
+		}
+		return nil, nil
+	}
+	errRejected := errors.New("rejected")
+	reject := func(conn ConnMetadata, key PublicKey) (*Permissions, error) {
+		return nil, errRejected
+	}
+	rejectWithPerms := func(conn ConnMetadata, key PublicKey) (*Permissions, error) {
+		return &key.(*Certificate).Permissions, errRejected
+	}
+	secondFactor := &PartialSuccessError{Next: ServerAuthCallbacks{
+		PasswordCallback: func(ConnMetadata, []byte) (*Permissions, error) { return nil, nil },
+	}}
+	partialSuccess := func(conn ConnMetadata, key PublicKey) (*Permissions, error) {
+		if _, err := checker.Authenticate(conn, key); err != nil {
+			return nil, err
+		}
+		return nil, secondFactor
+	}
+	verifiedPartialSuccess := func(ConnMetadata, PublicKey, *Permissions, string) (*Permissions, error) {
+		return nil, secondFactor
+	}
+
+	noTouch := map[string]string{noTouchRequiredExtension: ""}
+	otherCA := testSigners["ecdsa"]
+
+	for _, tt := range []struct {
+		name       string
+		ca         Signer
+		flags      byte
+		extensions map[string]string
+		callback   func(ConnMetadata, PublicKey) (*Permissions, error)
+		verified   func(ConnMetadata, PublicKey, *Permissions, string) (*Permissions, error)
+		unasked    bool  // sign without asking whether the key is acceptable
+		wantErr    error // nil if the authentication must succeed
+	}{
+		{name: "Authenticate, no-touch cert, UP=0", ca: ca, extensions: noTouch, callback: checker.Authenticate},
+		{name: "Authenticate, plain cert, UP=0", ca: ca, callback: checker.Authenticate, wantErr: errSKMissingUserPresence},
+		{name: "Authenticate, plain cert, UP=1", ca: ca, flags: flagUserPresence, callback: checker.Authenticate},
+		{name: "permissions not returned, UP=0", ca: ca, extensions: noTouch, callback: checkCert, wantErr: errSKMissingUserPresence},
+		{name: "permissions not returned, UP=1", ca: ca, flags: flagUserPresence, extensions: noTouch, callback: checkCert},
+		{name: "extension stripped, UP=0", ca: ca, extensions: noTouch, callback: stripNoTouch, wantErr: errSKMissingUserPresence},
+		{name: "extension stripped, UP=1", ca: ca, flags: flagUserPresence, extensions: noTouch, callback: stripNoTouch},
+		{name: "cert not validated, UP=0", ca: otherCA, extensions: noTouch, callback: unwrapKey, wantErr: errSKMissingUserPresence},
+		{name: "cert not validated, UP=1", ca: otherCA, flags: flagUserPresence, extensions: noTouch, callback: unwrapKey},
+		{name: "rejected, UP=0", ca: otherCA, extensions: noTouch, callback: reject, unasked: true, wantErr: errSKMissingUserPresence},
+		{name: "rejected with permissions, UP=0", ca: otherCA, extensions: noTouch, callback: rejectWithPerms, unasked: true, wantErr: errSKMissingUserPresence},
+		{name: "rejected with permissions, UP=1", ca: otherCA, flags: flagUserPresence, extensions: noTouch, callback: rejectWithPerms, unasked: true, wantErr: errRejected},
+		{name: "partial success, UP=0", ca: ca, extensions: noTouch, callback: partialSuccess, wantErr: errSKMissingUserPresence},
+		{name: "partial success, UP=1", ca: ca, flags: flagUserPresence, extensions: noTouch, callback: partialSuccess},
+		{name: "partial success after verification, UP=0", ca: ca, extensions: noTouch, callback: checker.Authenticate, verified: verifiedPartialSuccess},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c1, c2, err := netPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c1.Close()
+			defer c2.Close()
+
+			serverConf := &ServerConfig{
+				PublicKeyCallback:         tt.callback,
+				VerifiedPublicKeyCallback: tt.verified,
+			}
+			serverConf.AddHostKey(testSigners["ecdsa"])
+			serverErr := make(chan error, 1)
+			go func() {
+				_, _, _, err := NewServerConn(c1, serverConf)
+				c1.Close()
+				serverErr <- err
+			}()
+
+			signer := newSigner(t, tt.ca, tt.flags, tt.extensions)
+			auth := PublicKeys(signer)
+			if tt.unasked {
+				auth = signedPublicKeyAuth{signer}
+			}
+			clientConf := &ClientConfig{
+				User:            "user",
+				Auth:            []AuthMethod{auth, Password("password")},
+				HostKeyCallback: InsecureIgnoreHostKey(),
+			}
+			_, _, _, clientErr := NewClientConn(c2, "", clientConf)
+			c2.Close()
+			err = <-serverErr
+
+			if tt.wantErr == nil {
+				if clientErr != nil || err != nil {
+					t.Fatalf("authentication failed: client error %v, server error %v", clientErr, err)
+				}
+				return
+			}
+			if clientErr == nil {
+				t.Error("authentication succeeded, want failure")
+			}
+			var authErr *ServerAuthError
+			if errors.As(err, &authErr) {
+				if !slices.Contains(authErr.Errors, tt.wantErr) {
+					t.Errorf("server error = %v, want %v", err, tt.wantErr)
+				}
+			} else if !errors.Is(err, tt.wantErr) {
+				t.Errorf("server error = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
 }
 
 func TestServerQuotesRequestedService(t *testing.T) {

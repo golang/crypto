@@ -53,7 +53,12 @@ type Permissions struct {
 	// (sk-ecdsa-sha2-nistp256@openssh.com and sk-ssh-ed25519@openssh.com).
 	// When present, it waives the default requirement that SK signatures
 	// assert user presence (i.e. a physical touch of the authenticator)
-	// during signature verification.
+	// during signature verification. It is only honored in the Permissions
+	// that PublicKeyCallback returns with a nil error; the Permissions that
+	// VerifiedPublicKeyCallback returns come too late for it. The extensions
+	// of a certificate are not consulted on their own: a callback that
+	// validates certificates must return the certificate's Permissions, as
+	// CertChecker.Authenticate does, for them to apply.
 	Extensions map[string]string
 
 	// ExtraData allows to store user defined data.
@@ -111,24 +116,19 @@ const noTouchRequiredExtension = "no-touch-required"
 // noTouchAllowed reports whether the user presence requirement on
 // SK signatures should be waived for this authentication attempt. The
 // requirement is waived when the "no-touch-required" extension is
-// present either in the Permissions returned by the auth callback
-// (authorized_keys-level opt-out) or in the certificate's own
-// Extensions (CA-level opt-out), matching OpenSSH behavior. OpenSSH
-// reads the per-key opt-out only from cert Extensions and
-// authorized_keys options (never from CriticalOptions); we follow the
-// same rule.
-func noTouchAllowed(pubKey PublicKey, perms *Permissions) bool {
-	if perms != nil {
-		if _, ok := perms.Extensions[noTouchRequiredExtension]; ok {
-			return true
-		}
+// present in the Permissions returned by the auth callback. For
+// certificates, CertChecker.Authenticate returns the Permissions of
+// the validated certificate, so a CA-level opt-out is honored too.
+// The certificate sent by the client must not be consulted here: the
+// callback may not have validated it, or may have removed the
+// extension. Like OpenSSH, we never read the opt-out from
+// CriticalOptions.
+func noTouchAllowed(perms *Permissions) bool {
+	if perms == nil {
+		return false
 	}
-	if cert, ok := pubKey.(*Certificate); ok {
-		if _, ok := cert.Extensions[noTouchRequiredExtension]; ok {
-			return true
-		}
-	}
-	return false
+	_, ok := perms.Extensions[noTouchRequiredExtension]
+	return ok
 }
 
 // skKeyWithoutUP returns a PublicKey equivalent to pubKey but whose
@@ -892,9 +892,10 @@ userAuthLoop:
 				// pubKey is reused below for VerifiedPublicKeyCallback and
 				// must remain the key as presented by the client; derive a
 				// separate value for Verify that carries any applicable
-				// no-touch-required opt-out.
+				// no-touch-required opt-out. The opt-out only applies if
+				// PublicKeyCallback accepted the key.
 				pubKeyForVerify := pubKey
-				if noTouchAllowed(pubKey, candidate.perms) {
+				if candidate.result == nil && noTouchAllowed(candidate.perms) {
 					pubKeyForVerify = skKeyWithoutUP(pubKey)
 				}
 				if err := pubKeyForVerify.Verify(signedData, sig); err != nil {
