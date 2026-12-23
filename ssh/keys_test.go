@@ -1488,54 +1488,24 @@ func TestSKKeyWithoutUP(t *testing.T) {
 }
 
 func TestNoTouchAllowed(t *testing.T) {
-	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sk := &skECDSAPublicKey{PublicKey: ecKey.PublicKey}
-	certNoExt := &Certificate{Key: sk}
-	certOptOut := &Certificate{
-		Key:         sk,
-		Permissions: Permissions{Extensions: map[string]string{"no-touch-required": ""}},
-	}
-	// Non-empty value: OpenSSH writes "" but any value must be accepted
-	// because the check is presence-only.
-	certOptOutNonEmpty := &Certificate{
-		Key:         sk,
-		Permissions: Permissions{Extensions: map[string]string{"no-touch-required": "yes"}},
-	}
-	// no-touch-required belongs in Extensions, never CriticalOptions.
-	// Putting it in CriticalOptions must NOT be treated as opt-out.
-	certCritOnly := &Certificate{
-		Key:         sk,
-		Permissions: Permissions{CriticalOptions: map[string]string{"no-touch-required": ""}},
-	}
-
-	permsEmpty := &Permissions{}
-	permsOptOut := &Permissions{Extensions: map[string]string{"no-touch-required": ""}}
-	permsCritOnly := &Permissions{CriticalOptions: map[string]string{"no-touch-required": ""}}
-
 	cases := []struct {
 		name  string
-		pub   PublicKey
 		perms *Permissions
 		want  bool
 	}{
-		{"nil perms, no cert", sk, nil, false},
-		{"empty perms, no cert", sk, permsEmpty, false},
-		{"perms opt-out, raw key", sk, permsOptOut, true},
-		{"nil perms, cert opt-out", certOptOut, nil, true},
-		{"nil perms, cert opt-out non-empty value", certOptOutNonEmpty, nil, true},
-		{"nil perms, cert no ext", certNoExt, nil, false},
-		{"perms opt-out, cert no ext", certNoExt, permsOptOut, true},
-		{"empty perms, cert opt-out", certOptOut, permsEmpty, true},
-		// Negative controls: CriticalOptions must not waive UP.
-		{"critical-options only, raw key", sk, permsCritOnly, false},
-		{"critical-options only, cert", certCritOnly, nil, false},
+		{"nil perms", nil, false},
+		{"empty perms", &Permissions{}, false},
+		{"opt-out", &Permissions{Extensions: map[string]string{"no-touch-required": ""}}, true},
+		// OpenSSH writes "" but any value must be accepted because the
+		// check is presence-only.
+		{"opt-out non-empty value", &Permissions{Extensions: map[string]string{"no-touch-required": "yes"}}, true},
+		{"other extension", &Permissions{Extensions: map[string]string{"permit-pty": ""}}, false},
+		// no-touch-required belongs in Extensions, never CriticalOptions.
+		{"critical option", &Permissions{CriticalOptions: map[string]string{"no-touch-required": ""}}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := noTouchAllowed(tc.pub, tc.perms); got != tc.want {
+			if got := noTouchAllowed(tc.perms); got != tc.want {
 				t.Errorf("noTouchAllowed = %v, want %v", got, tc.want)
 			}
 		})
