@@ -421,6 +421,18 @@ func (k *CompositePrivateKey) Equal(x crypto.PrivateKey) bool {
 // is signed directly and must not be pre-hashed: opts.HashFunc must return
 // zero. rand is ignored.
 func (k *CompositePrivateKey) Sign(rand io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	// A typed-nil options pointer is equivalent to no options; calling
+	// HashFunc on it would panic for *ed25519.Options.
+	switch o := opts.(type) {
+	case *mldsa.Options:
+		if o == nil {
+			opts = nil
+		}
+	case *ed25519.Options:
+		if o == nil {
+			opts = nil
+		}
+	}
 	if opts != nil && opts.HashFunc() != 0 {
 		return nil, errors.New("ssh: composite keys cannot sign hashed messages")
 	}
@@ -431,7 +443,9 @@ func (k *CompositePrivateKey) Sign(rand io.Reader, message []byte, opts crypto.S
 			ctx = o.Context
 		}
 	case *ed25519.Options:
-		ctx = o.Context
+		if o != nil {
+			ctx = o.Context
+		}
 	}
 	if ctx != "" {
 		return nil, errors.New("ssh: composite keys don't support signature contexts")

@@ -1211,3 +1211,22 @@ func TestCompositeClientServer(t *testing.T) {
 		})
 	}
 }
+
+func TestCompositeSignTypedNilOptions(t *testing.T) {
+	key, err := GenerateCompositeKey(KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatalf("GenerateCompositeKey: %v", err)
+	}
+	var edOpts *ed25519.Options
+	sig, err := key.Sign(rand.Reader, []byte("dummy"), edOpts)
+	if err != nil {
+		t.Fatalf("Sign with typed-nil *ed25519.Options: %v", err)
+	}
+	if len(sig) != 2484 {
+		t.Fatalf("signature length = %d, want 2484", len(sig))
+	}
+	var mldsaOpts *mldsa.Options
+	if _, err := key.Sign(rand.Reader, []byte("dummy"), mldsaOpts); err != nil {
+		t.Fatalf("Sign with typed-nil *mldsa.Options: %v", err)
+	}
+}
